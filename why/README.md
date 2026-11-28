@@ -1,6 +1,6 @@
 # Why
 
-This directory records the GitHub collector's requirements and decisions. The [shared Why](https://github.com/please-behave/why) defines the product principles and the [artifact standard](https://github.com/please-behave/why/tree/main/standard).
+This directory records the GitHub collector's requirements and decisions. The [shared Why](https://github.com/please-behave/why) defines the product principles and the [artifact specification](https://github.com/why-first/why/tree/main/spec).
 
 ## Artifacts
 
