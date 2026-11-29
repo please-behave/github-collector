@@ -224,7 +224,7 @@ fn assert_batch(request: &Received, ids: &[&str]) {
     assert!(query.contains("oid committedDate"));
 }
 
-// REQ-0003 REQ-0004
+// @verifies REQ-0003 REQ-0004
 #[tokio::test]
 async fn cycles_cache_pages_and_publish_inventory_and_changed_heads() {
     const LIST: &str = "/orgs/acme/repos";
@@ -321,7 +321,7 @@ async fn cycles_cache_pages_and_publish_inventory_and_changed_heads() {
     assert_heads(&same_head[2].body, &[]);
 }
 
-// REQ-0003 REQ-0004
+// @verifies REQ-0003 REQ-0004
 #[tokio::test]
 async fn checks_past_a_304_on_a_full_terminal_page_and_rebatches_after_restart() {
     const LIST: &str = "/orgs/acme/repos";
@@ -389,7 +389,7 @@ async fn checks_past_a_304_on_a_full_terminal_page_and_rebatches_after_restart()
     assert_eq!(restarted[5].body["heads"].as_array().unwrap().len(), 101);
 }
 
-// REQ-0003 REQ-0004
+// @verifies REQ-0003 REQ-0004
 #[tokio::test]
 async fn failed_reads_omit_only_affected_scopes_and_recover_next_cycle() {
     let mock = Mock::start().await;
@@ -452,7 +452,7 @@ async fn failed_reads_omit_only_affected_scopes_and_recover_next_cycle() {
     assert_eq!(recovered[6].body["scope"], "beta/*");
 }
 
-// REQ-0003 REQ-0004
+// @verifies REQ-0003 REQ-0004
 #[tokio::test]
 async fn personal_inventory_uses_owner_credentials_and_retries_original_snapshot() {
     let mock = Mock::start().await;
@@ -486,7 +486,7 @@ async fn personal_inventory_uses_owner_credentials_and_retries_original_snapshot
     );
 }
 
-// REQ-0005
+// @verifies REQ-0005
 #[tokio::test]
 async fn retry_after_and_graphql_primary_reset_are_respected_across_cycles() {
     let mock = Mock::start().await;
@@ -520,7 +520,7 @@ async fn retry_after_and_graphql_primary_reset_are_respected_across_cycles() {
     assert_eq!(remaining[0].headers["if-none-match"], "\"beta\"");
 }
 
-// REQ-0005
+// @verifies REQ-0005
 #[tokio::test]
 async fn platform_and_ledger_error_logs_omit_response_content_and_credentials() {
     let mock = Mock::start().await;

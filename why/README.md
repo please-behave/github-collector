@@ -15,7 +15,7 @@ This directory records the GitHub collector's requirements and decisions. The [s
 
 Components partition the compiled code below `src`. Requirements carry one `area`: `operations` for startup and shutdown, `collection` for reading GitHub and delivering syncs.
 
-The collector follows the shared [Repository Inventory and Status decision](https://github.com/please-behave/why/blob/main/why/decisions/DEC-0024.yaml). The [ledger](https://github.com/please-behave/ledger) owns the reporting contract and stores the collected facts. [Repository aliases](repositories.yaml) identify the sources of cross-repository references.
+The collector follows the shared [Repository Inventory and Status decision](https://github.com/please-behave/why/blob/main/why/decisions/DEC-0024.yaml). The [ledger](https://github.com/please-behave/ledger) owns the reporting contract and stores the collected facts. [Repository aliases](repository.yaml) identify the sources of cross-repository references.
 
 ## GitHub API behavior
 

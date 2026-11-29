@@ -19,7 +19,7 @@ fn assert_config_error(command: &mut Command, variable: &str, diagnostic: &str) 
     assert_eq!(stderr.trim_end(), format!("{variable} {diagnostic}"));
 }
 
-// REQ-0001
+// @verifies REQ-0001
 #[test]
 fn missing_configuration_names_the_required_variable_and_owner() {
     assert_config_error(&mut collector(), SCOPES_VARIABLE, "is required");
@@ -44,7 +44,7 @@ fn missing_configuration_names_the_required_variable_and_owner() {
     );
 }
 
-// REQ-0001
+// @verifies REQ-0001
 #[test]
 fn invalid_configuration_diagnostics_omit_supplied_values() {
     for scopes in [
@@ -127,7 +127,7 @@ fn shutdown_child() {
         });
 }
 
-// REQ-0002
+// @verifies REQ-0002
 #[cfg(unix)]
 #[test]
 fn valid_configuration_runs_until_sigterm_or_sigint() {
