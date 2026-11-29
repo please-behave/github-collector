@@ -22,7 +22,7 @@ use url::Url;
 
 const TOKEN: &str = "synthetic-github-credential";
 const BETA_TOKEN: &str = "synthetic-beta-credential";
-const LEDGER: &str = "/v0/facts/platform-syncs";
+const LEDGER: &str = "/v1/facts/platform-syncs";
 const PUSH1: &str = "2026-11-01T10:00:00Z";
 const PUSH2: &str = "2026-11-01T11:00:00Z";
 const SHA1: &str = "1111111111111111111111111111111111111111";

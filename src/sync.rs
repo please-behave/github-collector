@@ -61,7 +61,7 @@ impl Collector {
     }
 
     pub async fn cycle(&mut self) {
-        let ledger = self.config.ledger.join("/v0/facts/platform-syncs").unwrap();
+        let ledger = self.config.ledger.join("/v1/facts/platform-syncs").unwrap();
         for (owner, config) in &self.config.owners {
             self.owners
                 .entry(owner.clone())
