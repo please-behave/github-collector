@@ -61,12 +61,13 @@ impl Config {
         }
 
         let address = required(&read, LEDGER)?;
-        let ledger = Url::parse(&address)
+        let mut ledger = Url::parse(&address)
             .ok()
             .filter(|_| is_http_origin(&address))
             .ok_or_else(|| {
                 format!("{LEDGER} must be an absolute HTTP or HTTPS origin without credentials")
             })?;
+        ledger.set_path("/v1/facts/platform-syncs");
         let seconds = match read(INTERVAL) {
             Err(VarError::NotPresent) => Some(300),
             Ok(value) => value.parse::<u32>().ok().filter(|seconds| *seconds > 0),

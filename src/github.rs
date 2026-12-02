@@ -123,10 +123,13 @@ impl GitHub {
         owner: &str,
         token: &HeaderValue,
     ) -> ReadResult<BTreeMap<String, Repository>> {
-        if self.list_url.is_none() {
-            self.list_url = Some(self.list_url(client, api, owner, token).await?);
-        }
-        let first = self.list_url.as_ref().unwrap();
+        let first = if let Some(first) = &self.list_url {
+            first.clone()
+        } else {
+            let first = self.list_url(client, api, owner, token).await?;
+            self.list_url = Some(first.clone());
+            first
+        };
         let mut url = first.clone();
         let mut page_number = 1;
         let mut pages = HashMap::new();
@@ -149,7 +152,7 @@ impl GitHub {
                 // a repository was appended without changing that page's body.
                 page.next = next.or(page.next);
                 if page.next.is_none() && page.repositories.len() == PAGE_SIZE {
-                    page.next = Some(numbered_page(first, page_number + 1));
+                    page.next = Some(numbered_page(&first, page_number + 1));
                 }
                 page
             } else {
@@ -195,7 +198,7 @@ impl GitHub {
         owner: &str,
         token: &HeaderValue,
     ) -> ReadResult<Url> {
-        let account_url = api.join(&format!("users/{owner}")).unwrap();
+        let account_url = endpoint(api, &format!("users/{owner}"))?;
         let account: Account = self
             .limits
             .send(client.get(account_url), token, Api::Rest)
@@ -209,14 +212,14 @@ impl GitHub {
 
         let mut url = match account.kind.as_str() {
             "Organization" => {
-                let mut url = api.join(&format!("orgs/{owner}/repos")).unwrap();
+                let mut url = endpoint(api, &format!("orgs/{owner}/repos"))?;
                 url.query_pairs_mut().append_pair("type", "all");
                 url
             }
             "User" => {
                 let viewer: Login = self
                     .limits
-                    .send(client.get(api.join("user").unwrap()), token, Api::Rest)
+                    .send(client.get(endpoint(api, "user")?), token, Api::Rest)
                     .await?
                     .json()
                     .await
@@ -224,7 +227,7 @@ impl GitHub {
                 if !viewer.login.eq_ignore_ascii_case(owner) {
                     return Err("GitHub credential must belong to the configured personal owner");
                 }
-                let mut url = api.join("user/repos").unwrap();
+                let mut url = endpoint(api, "user/repos")?;
                 url.query_pairs_mut().append_pair("affiliation", "owner");
                 url
             }
@@ -272,7 +275,7 @@ impl GitHub {
     ) -> ReadResult<Vec<ReadResult<Option<Commit>>>> {
         let ids: Vec<_> = batch.iter().map(|(_, repo)| &repo.node_id).collect();
         let request = client
-            .post(api.join("graphql").unwrap())
+            .post(endpoint(api, "graphql")?)
             .json(&json!({ "query": HEAD_QUERY, "variables": { "ids": ids } }));
         let response = self.limits.send(request, token, Api::GraphQl).await?;
         let retry_after = retry_deadline(response.headers(), SystemTime::now());
@@ -380,6 +383,10 @@ fn next_link(headers: &HeaderMap, api: &Url) -> ReadResult<Option<Url>> {
     Ok(None)
 }
 
+fn endpoint(api: &Url, path: &str) -> ReadResult<Url> {
+    api.join(path).map_err(|_| "invalid GitHub API address")
+}
+
 fn numbered_page(first: &Url, page: usize) -> Url {
     let mut url = first.clone();
     url.query_pairs_mut().append_pair("page", &page.to_string());
@@ -478,7 +485,7 @@ impl Limits {
             || status == StatusCode::TOO_MANY_REQUESTS
             || (status == StatusCode::FORBIDDEN
                 && !exhausted
-                && response.json::<Value>().await.ok().is_some_and(|body| {
+                && response.json::<Value>().await.is_ok_and(|body| {
                     let rate_message = |value: &Value| {
                         value
                             .get("message")

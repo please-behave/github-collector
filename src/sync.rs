@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io, time::Duration};
+use std::{collections::BTreeMap, error::Error, io, time::Duration};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use reqwest::{Client, StatusCode};
@@ -10,6 +10,8 @@ use crate::{
     github::{GitHub, Repository},
 };
 
+const GITHUB_API: &str = "https://api.github.com/";
+
 pub struct Collector {
     config: Config,
     client: Client,
@@ -18,8 +20,8 @@ pub struct Collector {
 }
 
 impl Collector {
-    pub fn new(config: Config) -> Result<Self, reqwest::Error> {
-        Self::with_github_url(config, Url::parse("https://api.github.com/").unwrap())
+    pub fn new(config: Config) -> Result<Self, Box<dyn Error>> {
+        Ok(Self::with_github_url(config, Url::parse(GITHUB_API)?)?)
     }
 
     /// Supply a GitHub API origin for an offline test.
@@ -44,8 +46,8 @@ impl Collector {
         eprintln!("GitHub collector started");
         tokio::select! {
             biased;
-            _ = shutdown => {}
-            _ = self.run() => {}
+            () = shutdown => {}
+            () = self.run() => {}
         }
         eprintln!("GitHub collector stopped");
         Ok(())
@@ -61,12 +63,11 @@ impl Collector {
     }
 
     pub async fn cycle(&mut self) {
-        let ledger = self.config.ledger.join("/v1/facts/platform-syncs").unwrap();
         for (owner, config) in &self.config.owners {
             self.owners
                 .entry(owner.clone())
                 .or_default()
-                .cycle(&self.client, &self.api, &ledger, owner, config)
+                .cycle(&self.client, &self.api, &self.config.ledger, owner, config)
                 .await;
         }
     }

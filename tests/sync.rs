@@ -114,7 +114,7 @@ impl Mock {
         let config = Config::from_lookup(|key| {
             values
                 .get(key)
-                .map(|value| value.to_string())
+                .map(ToString::to_string)
                 .ok_or(VarError::NotPresent)
         })
         .unwrap();
@@ -192,7 +192,7 @@ fn node(sha: &str) -> Value {
     json!({"defaultBranchRef": {"name": "main", "target": {"oid": sha, "committedDate": PUSH1}}})
 }
 
-fn graph(nodes: Value) -> Reply {
+fn graph(nodes: &Value) -> Reply {
     Reply::ok(json!({"data": {"nodes": nodes}}))
 }
 
@@ -244,7 +244,7 @@ async fn cycles_cache_pages_and_publish_inventory_and_changed_heads() {
         .header("etag", "\"p1\"")
         .header("link", page2.clone()),
         Reply::ok(json!([repo("acme", "gone", Some(PUSH1), false)])).header("etag", "\"p2\""),
-        graph(json!([node(SHA1), node(SHA1)])),
+        graph(&json!([node(SHA1), node(SHA1)])),
         Reply::status(204),
         Reply::status(204),
     ]);
@@ -292,7 +292,7 @@ async fn cycles_cache_pages_and_publish_inventory_and_changed_heads() {
             repo("acme", "empty", None, false),
         ]))
         .header("etag", "\"changed\""),
-        graph(json!([node(SHA2), {"defaultBranchRef": null}, node(SHA1)])),
+        graph(&json!([node(SHA2), {"defaultBranchRef": null}, node(SHA1)])),
         Reply::status(204),
         Reply::status(204),
     ]);
@@ -311,7 +311,7 @@ async fn cycles_cache_pages_and_publish_inventory_and_changed_heads() {
             repo("acme", "fork", None, false),
             repo("acme", "empty", None, false),
         ])),
-        graph(json!([node(SHA2)])),
+        graph(&json!([node(SHA2)])),
         Reply::status(204),
         Reply::status(204),
     ]);
@@ -332,7 +332,7 @@ async fn checks_past_a_304_on_a_full_terminal_page_and_rebatches_after_restart()
         .collect::<Vec<_>>();
     let page2 =
         Reply::ok(json!([repo("acme", "repo-100", Some(PUSH2), false)])).header("etag", "\"p2\"");
-    let first_nodes = graph(json!(vec![node(SHA1); 100]));
+    let first_nodes = graph(&json!(vec![node(SHA1); 100]));
     mock.plan([
         login("acme", "Organization"),
         Reply::ok(json!(first_page)).header("etag", "\"p1\""),
@@ -352,7 +352,7 @@ async fn checks_past_a_304_on_a_full_terminal_page_and_rebatches_after_restart()
     mock.plan([
         Reply::status(304),
         page2,
-        graph(json!([node(SHA2)])),
+        graph(&json!([node(SHA2)])),
         Reply::status(204),
     ]);
     collector.cycle().await;
@@ -371,8 +371,8 @@ async fn checks_past_a_304_on_a_full_terminal_page_and_rebatches_after_restart()
         login("acme", "Organization"),
         Reply::ok(json!(first_page)).header("link", link),
         Reply::ok(json!([repo("acme", "repo-100", Some(PUSH2), false)])),
-        graph(json!(vec![node(SHA1); 100])),
-        graph(json!([node(SHA2)])),
+        graph(&json!(vec![node(SHA1); 100])),
+        graph(&json!([node(SHA2)])),
         Reply::status(204),
     ]);
     restarted.cycle().await;
@@ -427,7 +427,7 @@ async fn failed_reads_omit_only_affected_scopes_and_recover_next_cycle() {
 
     mock.plan([
         Reply::status(304),
-        graph(json!([node(SHA2)])),
+        graph(&json!([node(SHA2)])),
         Reply::status(204),
         Reply::status(204),
         Reply::status(204),
@@ -465,7 +465,7 @@ async fn personal_inventory_uses_owner_credentials_and_retries_original_snapshot
             repo("acme", "Repo", Some(PUSH1), false)
         ]))
         .header("etag", "\"owned\""),
-        graph(json!([node(SHA1)])),
+        graph(&json!([node(SHA1)])),
         Reply::status(500),
     ]);
     collector.cycle().await;

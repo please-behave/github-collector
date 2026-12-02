@@ -2,6 +2,8 @@ mod support;
 
 use std::process::Command;
 
+use github_collector::{Collector, Config};
+
 const TOKEN: &str = "synthetic-token";
 const TOKEN_VARIABLE: &str = "GITHUB_COLLECTOR_TOKEN_MY_ORG";
 const SCOPES_VARIABLE: &str = "GITHUB_COLLECTOR_SCOPES";
@@ -14,7 +16,7 @@ fn collector() -> Command {
 fn assert_config_error(command: &mut Command, variable: &str, diagnostic: &str) {
     let output = command.output().expect("run collector");
     assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.stdout, b"");
     let stderr = String::from_utf8(output.stderr).expect("UTF-8 diagnostic");
     assert_eq!(stderr.trim_end(), format!("{variable} {diagnostic}"));
 }
@@ -111,7 +113,6 @@ fn shutdown_child() {
     if std::env::var_os("GITHUB_COLLECTOR_TEST_SHUTDOWN").is_none() {
         return;
     }
-    use github_collector::{Collector, Config};
     let config = Config::from_env().expect("configure collector");
     let api = "http://127.0.0.1:1/".parse().unwrap();
     tokio::runtime::Builder::new_current_thread()
