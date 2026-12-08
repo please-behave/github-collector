@@ -9,6 +9,7 @@ This directory records the GitHub collector's requirements and decisions. The [s
 - [REQ-0003](requirements/REQ-0003.yaml) Collect repository inventory and sampled heads
 - [REQ-0004](requirements/REQ-0004.yaml) Deliver completed platform syncs
 - [REQ-0005](requirements/REQ-0005.yaml) Respect GitHub rate limits
+- [REQ-0006](requirements/REQ-0006.yaml) Collect repository access
 - [COMP-0001](components/COMP-0001.yaml) Environment Configuration
 - [COMP-0002](components/COMP-0002.yaml) GitHub Access
 - [COMP-0003](components/COMP-0003.yaml) Collection Lifecycle and Delivery
@@ -41,3 +42,14 @@ which can include private repositories. The credential must have read access
 to every repository in scope, including the contents needed to read the Git
 refs and commits. GitHub only returns repositories visible to that credential.
 [GitHub repository listings](https://docs.github.com/en/rest/repos/repos)
+
+Repository access uses the collaborators listing with all affiliations. The
+collector reads the administrators of a public repository through the
+permission filter and discards any other user in the response, so it never
+holds the other collaborators of a public repository. Each repository's next
+read is due one access interval plus a per-repository offset of up to a
+quarter of that interval after the last one, and the cycles that follow reuse
+cached pages with conditional requests. The read needs a credential with push
+access to the repositories in scope; a repository it cannot read is sent
+without access.
+[GitHub collaborators](https://docs.github.com/en/rest/collaborators/collaborators)

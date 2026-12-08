@@ -40,6 +40,8 @@ type Shared = Arc<Mutex<Script>>;
 struct Script {
     replies: VecDeque<Reply>,
     received: Vec<Received>,
+    // Without it a collaborators request gets a 404 and stays out of the record.
+    scripted_access: bool,
 }
 
 struct Received {
@@ -64,6 +66,10 @@ impl Mock {
         let app = Router::new().fallback(receive).with_state(state.clone());
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self { url, state, task }
+    }
+
+    fn script_access(&self) {
+        self.state.lock().unwrap().scripted_access = true;
     }
 
     fn plan(&self, replies: impl IntoIterator<Item = Reply>) {
@@ -105,12 +111,19 @@ impl Mock {
     }
 
     fn collector(&self, scopes: &str) -> Collector {
+        self.collector_with(scopes, &[])
+    }
+
+    fn collector_with(&self, scopes: &str, extra: &[(&'static str, &'static str)]) -> Collector {
         let values = HashMap::from([
             ("GITHUB_COLLECTOR_SCOPES", scopes),
             ("GITHUB_COLLECTOR_LEDGER_URL", self.url.as_str()),
             ("GITHUB_COLLECTOR_TOKEN_ACME", TOKEN),
             ("GITHUB_COLLECTOR_TOKEN_BETA", BETA_TOKEN),
-        ]);
+        ])
+        .into_iter()
+        .chain(extra.iter().copied())
+        .collect::<HashMap<_, _>>();
         let config = Config::from_lookup(|key| {
             values
                 .get(key)
@@ -137,6 +150,9 @@ async fn receive(State(state): State<Shared>, request: Request) -> Response {
         serde_json::from_slice(&bytes).unwrap()
     };
     let mut script = state.lock().unwrap();
+    if !script.scripted_access && parts.uri.path().ends_with("/collaborators") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     script.received.push(Received {
         path: parts.uri,
         headers: parts.headers,
@@ -575,4 +591,240 @@ async fn cycle_child() {
     let config = Config::from_env().unwrap();
     let mut collector = Collector::with_github_url(config, endpoint.parse().unwrap()).unwrap();
     collector.cycle().await;
+}
+
+fn private(mut repository: Value) -> Value {
+    repository["private"] = json!(true);
+    repository
+}
+
+fn user(id: u64, permission: &str) -> Value {
+    let levels = ["pull", "triage", "push", "maintain", "admin"];
+    let granted = levels
+        .iter()
+        .position(|level| *level == permission)
+        .unwrap();
+    let permissions: serde_json::Map<_, _> = levels
+        .iter()
+        .enumerate()
+        .map(|(index, level)| ((*level).to_string(), json!(index <= granted)))
+        .collect();
+    json!({"id": id, "login": "synthetic", "permissions": permissions})
+}
+
+fn access_entry<'a>(payload: &'a Value, name: &str) -> &'a Value {
+    payload["inventory"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == name)
+        .unwrap()
+}
+
+const FAST: [(&str, &str); 2] = [
+    ("GITHUB_COLLECTOR_INTERVAL_SECONDS", "1"),
+    ("GITHUB_COLLECTOR_ACCESS_INTERVAL_SECONDS", "1"),
+];
+
+// @verifies REQ-0006 REQ-0004
+#[tokio::test]
+async fn private_repositories_send_all_collaborators_and_public_ones_only_administrators() {
+    let mock = Mock::start().await;
+    mock.script_access();
+    let mut collector = mock.collector("acme/*");
+    mock.plan([
+        login("acme", "Organization"),
+        Reply::ok(json!([
+            private(repo("acme", "closed", Some(PUSH1), false)),
+            repo("acme", "open", Some(PUSH1), false),
+        ])),
+        graph(&json!([node(SHA1), node(SHA1)])),
+        Reply::ok(json!([
+            user(7, "pull"),
+            user(8, "maintain"),
+            user(9, "admin")
+        ])),
+        Reply::ok(json!([user(9, "admin"), user(10, "push")])),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let cycle = mock.take(&[
+        "/users/acme",
+        "/orgs/acme/repos",
+        "/graphql",
+        "/repos/acme/closed/collaborators",
+        "/repos/acme/open/collaborators",
+        LEDGER,
+    ]);
+    let closed = cycle[3].path.query().unwrap();
+    assert!(closed.contains("affiliation=all") && !closed.contains("permission="));
+    let open = cycle[4].path.query().unwrap();
+    assert!(open.contains("affiliation=all") && open.contains("permission=admin"));
+
+    let payload = &cycle[5].body;
+    let closed = &access_entry(payload, "closed")["access"];
+    assert_eq!(closed["coverage"], "all");
+    assert_eq!(
+        closed["users"],
+        json!([
+            {"id": 7, "permission": "pull", "administrator": false},
+            {"id": 8, "permission": "maintain", "administrator": false},
+            {"id": 9, "permission": "admin", "administrator": true},
+        ])
+    );
+    let read_at = DateTime::parse_from_rfc3339(closed["read_at"].as_str().unwrap()).unwrap();
+    assert!(
+        read_at <= DateTime::parse_from_rfc3339(payload["completed_at"].as_str().unwrap()).unwrap()
+    );
+    let open = &access_entry(payload, "open")["access"];
+    assert_eq!(open["coverage"], "administrators");
+    assert_eq!(
+        open["users"],
+        json!([{"id": 9, "permission": "admin", "administrator": true}])
+    );
+}
+
+// @verifies REQ-0006
+#[tokio::test]
+async fn access_is_reread_conditionally_once_per_interval() {
+    const COLLABORATORS: &str = "/repos/acme/closed/collaborators";
+    let mock = Mock::start().await;
+    mock.script_access();
+    let mut collector = mock.collector_with("acme/*", &FAST);
+    let list = || Reply::ok(json!([private(repo("acme", "closed", Some(PUSH1), false))]));
+    mock.plan([
+        login("acme", "Organization"),
+        list().header("etag", "\"list\""),
+        graph(&json!([node(SHA1)])),
+        Reply::ok(json!([user(7, "push")])).header("etag", "\"users\""),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let first = mock.take(&[
+        "/users/acme",
+        "/orgs/acme/repos",
+        "/graphql",
+        COLLABORATORS,
+        LEDGER,
+    ]);
+    let first_read = access_entry(&first[4].body, "closed")["access"]["read_at"].clone();
+
+    mock.plan([Reply::status(304), Reply::status(204)]);
+    collector.cycle().await;
+    let early = mock.take(&["/orgs/acme/repos", LEDGER]);
+    assert!(
+        access_entry(&early[1].body, "closed")
+            .get("access")
+            .is_none()
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    mock.plan([Reply::status(304), Reply::status(304), Reply::status(204)]);
+    collector.cycle().await;
+    let due = mock.take(&["/orgs/acme/repos", COLLABORATORS, LEDGER]);
+    assert_eq!(due[1].headers["if-none-match"], "\"users\"");
+    let access = &access_entry(&due[2].body, "closed")["access"];
+    assert_eq!(
+        access["users"],
+        json!([{"id": 7, "permission": "push", "administrator": false}])
+    );
+    assert_ne!(access["read_at"], first_read);
+}
+
+// @verifies REQ-0006
+#[tokio::test]
+async fn access_is_read_again_after_unarchiving_and_for_new_repositories() {
+    let mock = Mock::start().await;
+    mock.script_access();
+    let mut collector = mock.collector("acme/*");
+    let list = |archived| {
+        Reply::ok(json!([private(repo(
+            "acme",
+            "closed",
+            Some(PUSH1),
+            archived
+        ))]))
+    };
+    mock.plan([
+        login("acme", "Organization"),
+        list(true),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    mock.take(&["/users/acme", "/orgs/acme/repos", LEDGER]);
+
+    mock.plan([
+        list(false),
+        graph(&json!([node(SHA1)])),
+        Reply::ok(json!([user(7, "pull")])),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let unarchived = mock.take(&[
+        "/orgs/acme/repos",
+        "/graphql",
+        "/repos/acme/closed/collaborators",
+        LEDGER,
+    ]);
+    assert_eq!(
+        access_entry(&unarchived[3].body, "closed")["access"]["users"][0]["id"],
+        7
+    );
+
+    mock.plan([
+        Reply::ok(json!([
+            private(repo("acme", "closed", Some(PUSH1), false)),
+            private(repo("acme", "fresh", Some(PUSH1), false)),
+        ])),
+        graph(&json!([node(SHA2)])),
+        Reply::ok(json!([])),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let fresh = mock.take(&[
+        "/orgs/acme/repos",
+        "/graphql",
+        "/repos/acme/fresh/collaborators",
+        LEDGER,
+    ]);
+    assert!(
+        access_entry(&fresh[3].body, "closed")
+            .get("access")
+            .is_none()
+    );
+    assert_eq!(
+        access_entry(&fresh[3].body, "fresh")["access"]["users"],
+        json!([])
+    );
+}
+
+// @verifies REQ-0006 REQ-0005
+#[tokio::test]
+async fn a_rate_limited_access_read_leaves_access_out_and_pauses_requests() {
+    let mock = Mock::start().await;
+    mock.script_access();
+    let mut collector = mock.collector("acme/*");
+    mock.plan([
+        login("acme", "Organization"),
+        Reply::ok(json!([private(repo("acme", "closed", Some(PUSH1), false))])),
+        graph(&json!([node(SHA1)])),
+        Reply::status(429).header("retry-after", "120"),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let cycle = mock.take(&[
+        "/users/acme",
+        "/orgs/acme/repos",
+        "/graphql",
+        "/repos/acme/closed/collaborators",
+        LEDGER,
+    ]);
+    assert!(
+        access_entry(&cycle[4].body, "closed")
+            .get("access")
+            .is_none()
+    );
+
+    collector.cycle().await;
+    mock.take(&[]);
 }

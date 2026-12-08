@@ -10,7 +10,7 @@ use reqwest::{
         ACCEPT, AUTHORIZATION, ETAG, HeaderMap, HeaderValue, IF_NONE_MATCH, LINK, RETRY_AFTER,
     },
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -39,6 +39,9 @@ pub(crate) struct Repository {
     pub archived: bool,
     pub fork: bool,
     pub pushed_at: Option<DateTime<Utc>>,
+    // An absent flag counts as public, which reads fewer collaborators.
+    #[serde(default)]
+    pub private: bool,
     owner: Login,
 }
 
@@ -55,17 +58,55 @@ struct Account {
 }
 
 #[derive(Clone)]
-struct Page {
+struct Page<T> {
     etag: Option<HeaderValue>,
-    repositories: Vec<Repository>,
+    items: Vec<T>,
     next: Option<Url>,
 }
 
 #[derive(Default)]
 pub(crate) struct GitHub {
     list_url: Option<Url>,
-    pages: HashMap<Url, Page>,
+    pages: HashMap<Url, Page<Repository>>,
     limits: Limits,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Coverage {
+    All,
+    Administrators,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct AccessUser {
+    pub id: u64,
+    pub permission: &'static str,
+    pub administrator: bool,
+}
+
+/// The users read for one repository and the pages that make conditional rereads cheap.
+pub(crate) struct Access {
+    pub coverage: Coverage,
+    pub users: Vec<AccessUser>,
+    pages: HashMap<Url, Page<Collaborator>>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Collaborator {
+    id: u64,
+    permissions: Permissions,
+}
+
+#[derive(Clone, Deserialize)]
+struct Permissions(HashMap<String, bool>);
+
+impl Permissions {
+    fn highest(&self) -> Option<&'static str> {
+        ["admin", "maintain", "push", "triage", "pull"]
+            .into_iter()
+            .find(|name| self.0.get(*name) == Some(&true))
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -130,65 +171,103 @@ impl GitHub {
             self.list_url = Some(first.clone());
             first
         };
-        let mut url = first.clone();
-        let mut page_number = 1;
-        let mut pages = HashMap::new();
+        let fetched = read_pages(
+            &mut self.limits,
+            client,
+            api,
+            token,
+            &first,
+            &self.pages,
+            "invalid GitHub repository page",
+        )
+        .await?;
         let mut repositories = BTreeMap::new();
-        loop {
-            if pages.contains_key(&url) {
-                return Err("GitHub returned a pagination loop");
+        for repository in fetched.iter().flat_map(|(_, page)| &page.items) {
+            if !repository.owner.login.eq_ignore_ascii_case(owner)
+                || !valid_name(&repository.name)
+                || !valid_branch(&repository.default_branch)
+                || repository.node_id.is_empty()
+            {
+                return Err("GitHub returned invalid repository metadata");
             }
-            let cached = self.pages.get(&url);
-            let mut request = client.get(url.clone());
-            if let Some(etag) = cached.and_then(|page| page.etag.as_ref()) {
-                request = request.header(IF_NONE_MATCH, etag);
+            if repositories
+                .insert(repository.name.to_ascii_lowercase(), repository.clone())
+                .is_some()
+            {
+                return Err("GitHub returned duplicate repositories across pages");
             }
-            let response = self.limits.send(request, token, Api::Rest).await?;
-            let next = next_link(response.headers(), api)?;
-
-            let page = if response.status() == StatusCode::NOT_MODIFIED {
-                let mut page = cached.cloned().ok_or("GitHub returned an uncached 304")?;
-                // A 304 may omit Link. Probe past a full terminal page in case
-                // a repository was appended without changing that page's body.
-                page.next = next.or(page.next);
-                if page.next.is_none() && page.repositories.len() == PAGE_SIZE {
-                    page.next = Some(numbered_page(&first, page_number + 1));
-                }
-                page
-            } else {
-                Page {
-                    next,
-                    etag: response.headers().get(ETAG).cloned(),
-                    repositories: response
-                        .json()
-                        .await
-                        .map_err(|_| "invalid GitHub repository page")?,
-                }
-            };
-
-            for repository in &page.repositories {
-                if !repository.owner.login.eq_ignore_ascii_case(owner)
-                    || !valid_name(&repository.name)
-                    || !valid_branch(&repository.default_branch)
-                    || repository.node_id.is_empty()
-                {
-                    return Err("GitHub returned invalid repository metadata");
-                }
-                if repositories
-                    .insert(repository.name.to_ascii_lowercase(), repository.clone())
-                    .is_some()
-                {
-                    return Err("GitHub returned duplicate repositories across pages");
-                }
-            }
-            let next = page.next.clone();
-            pages.insert(url, page);
-            let Some(next) = next else { break };
-            url = next;
-            page_number += 1;
         }
-        self.pages = pages;
+        self.pages = fetched.into_iter().collect();
         Ok(repositories)
+    }
+
+    /// Read the collaborators of a repository: everyone for a private one, only
+    /// administrators for a public one.
+    pub async fn access(
+        &mut self,
+        client: &Client,
+        api: &Url,
+        token: &HeaderValue,
+        repository: &Repository,
+        previous: Option<&Access>,
+    ) -> ReadResult<Access> {
+        let coverage = if repository.private {
+            Coverage::All
+        } else {
+            Coverage::Administrators
+        };
+        let mut first = endpoint(
+            api,
+            &format!(
+                "repos/{}/{}/collaborators",
+                repository.owner.login, repository.name
+            ),
+        )?;
+        first
+            .query_pairs_mut()
+            .append_pair("affiliation", "all")
+            .append_pair("per_page", &PAGE_SIZE.to_string());
+        if coverage == Coverage::Administrators {
+            first.query_pairs_mut().append_pair("permission", "admin");
+        }
+        let no_pages = HashMap::new();
+        let fetched = read_pages(
+            &mut self.limits,
+            client,
+            api,
+            token,
+            &first,
+            previous.map_or(&no_pages, |access| &access.pages),
+            "invalid GitHub collaborator page",
+        )
+        .await?;
+
+        let mut ids = HashSet::new();
+        let mut users = Vec::new();
+        for collaborator in fetched.iter().flat_map(|(_, page)| &page.items) {
+            let permission = collaborator
+                .permissions
+                .highest()
+                .filter(|_| (1..=i64::MAX.cast_unsigned()).contains(&collaborator.id))
+                .ok_or("GitHub returned invalid collaborator metadata")?;
+            let administrator = permission == "admin";
+            if coverage == Coverage::Administrators && !administrator {
+                continue;
+            }
+            if !ids.insert(collaborator.id) {
+                return Err("GitHub returned duplicate collaborators across pages");
+            }
+            users.push(AccessUser {
+                id: collaborator.id,
+                permission,
+                administrator,
+            });
+        }
+        Ok(Access {
+            coverage,
+            users,
+            pages: fetched.into_iter().collect(),
+        })
     }
 
     async fn list_url(
@@ -343,6 +422,56 @@ impl GitHub {
             })
             .collect())
     }
+}
+
+async fn read_pages<T: Clone + DeserializeOwned>(
+    limits: &mut Limits,
+    client: &Client,
+    api: &Url,
+    token: &HeaderValue,
+    first: &Url,
+    cache: &HashMap<Url, Page<T>>,
+    invalid: &'static str,
+) -> ReadResult<Vec<(Url, Page<T>)>> {
+    let mut url = first.clone();
+    let mut page_number = 1;
+    let mut seen = HashSet::new();
+    let mut pages = Vec::new();
+    loop {
+        if !seen.insert(url.clone()) {
+            return Err("GitHub returned a pagination loop");
+        }
+        let cached = cache.get(&url);
+        let mut request = client.get(url.clone());
+        if let Some(etag) = cached.and_then(|page| page.etag.as_ref()) {
+            request = request.header(IF_NONE_MATCH, etag);
+        }
+        let response = limits.send(request, token, Api::Rest).await?;
+        let next = next_link(response.headers(), api)?;
+
+        let page = if response.status() == StatusCode::NOT_MODIFIED {
+            let mut page = cached.cloned().ok_or("GitHub returned an uncached 304")?;
+            // A 304 may omit Link. Probe past a full terminal page in case
+            // an item was appended without changing that page's body.
+            page.next = next.or(page.next);
+            if page.next.is_none() && page.items.len() == PAGE_SIZE {
+                page.next = Some(numbered_page(first, page_number + 1));
+            }
+            page
+        } else {
+            Page {
+                next,
+                etag: response.headers().get(ETAG).cloned(),
+                items: response.json().await.map_err(|_| invalid)?,
+            }
+        };
+        let next = page.next.clone();
+        pages.push((url, page));
+        let Some(next) = next else { break };
+        url = next;
+        page_number += 1;
+    }
+    Ok(pages)
 }
 
 fn valid_branch(branch: &str) -> bool {

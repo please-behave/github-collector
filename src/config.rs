@@ -11,6 +11,7 @@ pub struct Config {
     pub(crate) owners: BTreeMap<String, Owner>,
     pub(crate) ledger: Url,
     pub(crate) interval: Duration,
+    pub(crate) access_interval: Duration,
 }
 
 pub(crate) struct Owner {
@@ -27,6 +28,7 @@ impl Config {
         const SCOPES: &str = "GITHUB_COLLECTOR_SCOPES";
         const LEDGER: &str = "GITHUB_COLLECTOR_LEDGER_URL";
         const INTERVAL: &str = "GITHUB_COLLECTOR_INTERVAL_SECONDS";
+        const ACCESS_INTERVAL: &str = "GITHUB_COLLECTOR_ACCESS_INTERVAL_SECONDS";
         let scopes = required(&read, SCOPES)?;
         let mut by_owner = BTreeMap::<_, BTreeSet<_>>::new();
         let invalid_scope =
@@ -68,17 +70,21 @@ impl Config {
                 format!("{LEDGER} must be an absolute HTTP or HTTPS origin without credentials")
             })?;
         ledger.set_path("/v1/facts/platform-syncs");
-        let seconds = match read(INTERVAL) {
-            Err(VarError::NotPresent) => Some(300),
-            Ok(value) => value.parse::<u32>().ok().filter(|seconds| *seconds > 0),
-            Err(VarError::NotUnicode(_)) => None,
-        }
-        .ok_or_else(|| format!("{INTERVAL} must be a positive whole number of seconds"))?;
+        let seconds = positive_seconds(&read, INTERVAL, 300)
+            .ok_or_else(|| format!("{INTERVAL} must be a positive whole number of seconds"))?;
+        let access_seconds = positive_seconds(&read, ACCESS_INTERVAL, 21600)
+            .filter(|access| *access >= seconds)
+            .ok_or_else(|| {
+                format!(
+                    "{ACCESS_INTERVAL} must be a positive whole number of seconds not smaller than {INTERVAL}"
+                )
+            })?;
 
         Ok(Self {
             owners,
             ledger,
             interval: Duration::from_secs(u64::from(seconds)),
+            access_interval: Duration::from_secs(u64::from(access_seconds)),
         })
     }
 }
@@ -88,6 +94,18 @@ fn required(read: &impl Fn(&str) -> Result<String, VarError>, key: &str) -> Resu
         Ok(value) if !value.is_empty() => Ok(value),
         Ok(_) | Err(VarError::NotPresent) => Err(format!("{key} is required")),
         Err(VarError::NotUnicode(_)) => Err(format!("{key} must be valid UTF-8")),
+    }
+}
+
+fn positive_seconds(
+    read: &impl Fn(&str) -> Result<String, VarError>,
+    key: &str,
+    default: u32,
+) -> Option<u32> {
+    match read(key) {
+        Err(VarError::NotPresent) => Some(default),
+        Ok(value) => value.parse::<u32>().ok().filter(|seconds| *seconds > 0),
+        Err(VarError::NotUnicode(_)) => None,
     }
 }
 

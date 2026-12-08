@@ -11,6 +11,9 @@ description: >-
   hyphens replaced by underscores. Its value must contain visible ASCII
   characters without spaces. GITHUB_COLLECTOR_INTERVAL_SECONDS sets a
   positive polling interval in whole seconds and defaults to 300.
+  GITHUB_COLLECTOR_ACCESS_INTERVAL_SECONDS sets the interval for rereading
+  repository access in positive whole seconds, defaults to 21600 and must not
+  be smaller than the polling interval.
   GITHUB_COLLECTOR_LEDGER_URL is an absolute HTTP or HTTPS origin on the
   internal network. The origin may end with a slash and must be free of
   embedded credentials, a path, a query and a fragment. Diagnostics identify

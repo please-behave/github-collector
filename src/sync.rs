@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, error::Error, io, time::Duration};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
+    time::{Duration, Instant},
+};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use reqwest::{Client, StatusCode};
@@ -7,7 +13,7 @@ use url::Url;
 
 use crate::{
     config::{Config, Owner},
-    github::{GitHub, Repository},
+    github::{Access, AccessUser, Coverage, GitHub, Repository},
 };
 
 const GITHUB_API: &str = "https://api.github.com/";
@@ -67,7 +73,13 @@ impl Collector {
             self.owners
                 .entry(owner.clone())
                 .or_default()
-                .cycle(&self.client, &self.api, &self.config.ledger, owner, config)
+                .cycle(
+                    &self.client,
+                    &self.api,
+                    &self.config.ledger,
+                    self.config.access_interval,
+                    (owner, config),
+                )
                 .await;
         }
     }
@@ -77,6 +89,7 @@ impl Collector {
 struct OwnerState {
     github: GitHub,
     heads: BTreeMap<String, CachedHead>,
+    access: BTreeMap<String, CachedAccess>,
     scopes: BTreeMap<String, ScopeState>,
 }
 
@@ -92,15 +105,31 @@ impl CachedHead {
     }
 }
 
+struct CachedAccess {
+    node_id: String,
+    private: bool,
+    read_at: DateTime<Utc>,
+    due: Instant,
+    access: Access,
+}
+
+impl CachedAccess {
+    fn is_current(&self, repo: &Repository) -> bool {
+        !repo.archived && self.node_id == repo.node_id && self.private == repo.private
+    }
+}
+
 #[derive(Default)]
 struct ScopeState {
     reported: BTreeMap<String, HeadIdentity>,
+    reported_access: BTreeMap<String, DateTime<Utc>>,
     pending: Option<Delivery>,
 }
 
 struct Delivery {
     snapshot: Snapshot,
     reported: BTreeMap<String, HeadIdentity>,
+    reported_access: BTreeMap<String, DateTime<Utc>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -116,8 +145,8 @@ impl OwnerState {
         client: &Client,
         api: &Url,
         ledger: &Url,
-        owner: &str,
-        config: &Owner,
+        access_interval: Duration,
+        (owner, config): (&str, &Owner),
     ) {
         let mut repositories = match self.github.list(client, api, owner, &config.token).await {
             Ok(repositories) => repositories,
@@ -185,6 +214,9 @@ impl OwnerState {
             );
         }
 
+        self.read_access(client, api, access_interval, owner, config, &repositories)
+            .await;
+
         let completed_at = Utc::now();
         for selector in &config.scopes {
             let failure = if selector == "*" {
@@ -216,6 +248,10 @@ impl OwnerState {
             reported.retain(|name, _| {
                 repositories.contains_key(name) && (selector == "*" || name == selector)
             });
+            let mut reported_access = state.reported_access.clone();
+            reported_access.retain(|name, _| {
+                repositories.contains_key(name) && (selector == "*" || name == selector)
+            });
             let mut heads = Vec::new();
             for (name, repo) in &entries {
                 if let Some(head) = self
@@ -238,23 +274,106 @@ impl OwnerState {
                     }
                 }
             }
+            let inventory = Self::inventory(&self.access, &entries, &mut reported_access);
             let snapshot = Snapshot {
                 sender: "github-collector",
                 platform: "github",
                 host: "github.com",
                 scope: format!("{owner}/{selector}"),
                 completed_at,
-                inventory: entries
-                    .into_iter()
-                    .map(|(_, repo)| InventoryEntry::from(repo))
-                    .collect(),
+                inventory,
                 heads,
             };
-            state
-                .deliver(client, ledger, owner, Delivery { snapshot, reported })
-                .await;
+            let delivery = Delivery {
+                snapshot,
+                reported,
+                reported_access,
+            };
+            state.deliver(client, ledger, owner, delivery).await;
         }
     }
+}
+
+impl OwnerState {
+    fn inventory(
+        access: &BTreeMap<String, CachedAccess>,
+        entries: &[(&String, &Repository)],
+        reported_access: &mut BTreeMap<String, DateTime<Utc>>,
+    ) -> Vec<InventoryEntry> {
+        entries
+            .iter()
+            .map(|(name, repo)| {
+                let mut entry = InventoryEntry::from(*repo);
+                if let Some(cached) = access.get(*name)
+                    && reported_access.get(*name) != Some(&cached.read_at)
+                {
+                    reported_access.insert((*name).clone(), cached.read_at);
+                    entry.access = Some(AccessReport::from(cached));
+                }
+                entry
+            })
+            .collect()
+    }
+
+    async fn read_access(
+        &mut self,
+        client: &Client,
+        api: &Url,
+        interval: Duration,
+        owner: &str,
+        config: &Owner,
+        repositories: &BTreeMap<String, Repository>,
+    ) {
+        self.access.retain(|name, cached| {
+            repositories
+                .get(name)
+                .is_some_and(|repo| cached.is_current(repo))
+        });
+        let now = Instant::now();
+        let mut failures = 0_usize;
+        let mut first_error = None;
+        for (name, repo) in repositories {
+            if repo.archived || self.access.get(name).is_some_and(|cached| cached.due > now) {
+                continue;
+            }
+            let previous = self.access.get(name).map(|cached| &cached.access);
+            match self
+                .github
+                .access(client, api, &config.token, repo, previous)
+                .await
+            {
+                Ok(access) => {
+                    self.access.insert(
+                        name.clone(),
+                        CachedAccess {
+                            node_id: repo.node_id.clone(),
+                            private: repo.private,
+                            read_at: Utc::now(),
+                            due: Instant::now() + interval + spread(&repo.node_id, interval),
+                            access,
+                        },
+                    );
+                }
+                Err(error) => {
+                    failures += 1;
+                    first_error.get_or_insert((name, error));
+                }
+            }
+        }
+        if let Some((name, error)) = first_error {
+            eprintln!(
+                "GitHub access read failed for owner {owner}, {failures} repositories, first {owner}/{name}: {error}"
+            );
+        }
+    }
+}
+
+/// Offset the next read of a repository so that repositories read together do not expire together.
+fn spread(node_id: &str, interval: Duration) -> Duration {
+    let mut hasher = DefaultHasher::new();
+    node_id.hash(&mut hasher);
+    let window = u64::try_from(interval.as_millis() / 4).unwrap_or(u64::MAX);
+    Duration::from_millis(hasher.finish() % window.saturating_add(1))
 }
 
 impl ScopeState {
@@ -275,6 +394,7 @@ impl ScopeState {
             let status = response.status();
             if status == StatusCode::NO_CONTENT {
                 self.reported = delivery.reported;
+                self.reported_access = delivery.reported_access;
                 return true;
             }
             eprintln!(
@@ -315,6 +435,26 @@ struct InventoryEntry {
     archived: bool,
     fork: bool,
     last_activity_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    access: Option<AccessReport>,
+}
+
+#[derive(Serialize)]
+struct AccessReport {
+    coverage: Coverage,
+    #[serde(serialize_with = "timestamp")]
+    read_at: DateTime<Utc>,
+    users: Vec<AccessUser>,
+}
+
+impl From<&CachedAccess> for AccessReport {
+    fn from(cached: &CachedAccess) -> Self {
+        Self {
+            coverage: cached.access.coverage,
+            read_at: cached.read_at,
+            users: cached.access.users.clone(),
+        }
+    }
 }
 
 impl From<&Repository> for InventoryEntry {
@@ -327,6 +467,7 @@ impl From<&Repository> for InventoryEntry {
             last_activity_at: repo
                 .pushed_at
                 .map(|time| time.to_rfc3339_opts(SecondsFormat::Micros, true)),
+            access: None,
         }
     }
 }

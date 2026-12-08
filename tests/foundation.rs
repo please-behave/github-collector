@@ -46,7 +46,7 @@ fn missing_configuration_names_the_required_variable_and_owner() {
     );
 }
 
-// @verifies REQ-0001
+// @verifies REQ-0001 REQ-0006
 #[test]
 fn invalid_configuration_diagnostics_omit_supplied_values() {
     for scopes in [
@@ -84,6 +84,20 @@ fn invalid_configuration_diagnostics_omit_supplied_values() {
         "GITHUB_COLLECTOR_INTERVAL_SECONDS",
         "must be a positive whole number of seconds",
     );
+    for (interval, access_interval) in
+        [("300", "0"), ("300", "soon"), ("300", "-1"), ("600", "599")]
+    {
+        assert_config_error(
+            collector()
+                .env(SCOPES_VARIABLE, "my-org/*")
+                .env(TOKEN_VARIABLE, TOKEN)
+                .env(LEDGER_VARIABLE, "http://ledger")
+                .env("GITHUB_COLLECTOR_INTERVAL_SECONDS", interval)
+                .env("GITHUB_COLLECTOR_ACCESS_INTERVAL_SECONDS", access_interval),
+            "GITHUB_COLLECTOR_ACCESS_INTERVAL_SECONDS",
+            "must be a positive whole number of seconds not smaller than GITHUB_COLLECTOR_INTERVAL_SECONDS",
+        );
+    }
     for url in [
         "http://user:synthetic-secret@ledger:8080",
         "http://@ledger",
