@@ -13,7 +13,7 @@ use url::Url;
 
 use crate::{
     config::{Config, Owner},
-    github::{Access, AccessUser, Coverage, GitHub, Repository},
+    github::{Access, AccessUser, GitHub, Repository},
 };
 
 const GITHUB_API: &str = "https://api.github.com/";
@@ -107,7 +107,6 @@ impl CachedHead {
 
 struct CachedAccess {
     node_id: String,
-    private: bool,
     read_at: DateTime<Utc>,
     due: Instant,
     access: Access,
@@ -115,7 +114,7 @@ struct CachedAccess {
 
 impl CachedAccess {
     fn is_current(&self, repo: &Repository) -> bool {
-        !repo.archived && self.node_id == repo.node_id && self.private == repo.private
+        !repo.archived && self.node_id == repo.node_id
     }
 }
 
@@ -347,7 +346,6 @@ impl OwnerState {
                         name.clone(),
                         CachedAccess {
                             node_id: repo.node_id.clone(),
-                            private: repo.private,
                             read_at: Utc::now(),
                             due: Instant::now() + interval + spread(&repo.node_id, interval),
                             access,
@@ -434,6 +432,7 @@ struct InventoryEntry {
     default_branch: String,
     archived: bool,
     fork: bool,
+    public: bool,
     last_activity_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     access: Option<AccessReport>,
@@ -441,7 +440,7 @@ struct InventoryEntry {
 
 #[derive(Serialize)]
 struct AccessReport {
-    coverage: Coverage,
+    coverage: &'static str,
     #[serde(serialize_with = "timestamp")]
     read_at: DateTime<Utc>,
     users: Vec<AccessUser>,
@@ -450,7 +449,7 @@ struct AccessReport {
 impl From<&CachedAccess> for AccessReport {
     fn from(cached: &CachedAccess) -> Self {
         Self {
-            coverage: cached.access.coverage,
+            coverage: "all",
             read_at: cached.read_at,
             users: cached.access.users.clone(),
         }
@@ -464,6 +463,7 @@ impl From<&Repository> for InventoryEntry {
             default_branch: repo.default_branch.clone(),
             archived: repo.archived,
             fork: repo.fork,
+            public: !repo.private,
             last_activity_at: repo
                 .pushed_at
                 .map(|time| time.to_rfc3339_opts(SecondsFormat::Micros, true)),

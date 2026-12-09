@@ -3,20 +3,19 @@ name: Collect repository access
 area: collection
 description: >-
   The collector must read the collaborators of each active repository in scope
-  with all affiliations: every collaborator of a private or internal
-  repository and only the administrators of a public repository. It never
-  reads or sends other collaborators of a public repository. It reads a
+  with all affiliations, whether the repository is public, private or
+  internal. It reads a
   repository's access on first sighting and after unarchiving, and otherwise
   at most once per GITHUB_COLLECTOR_ACCESS_INTERVAL_SECONDS, offsetting the
   next read per repository so that repositories do not expire together. Reads
   use conditional requests, and ETags, cached pages and the users stay in
-  memory. A repository that turns public or private is read again at once.
-  The sync carries access under ledger:CON-0023 only for a repository read
-  since the scope last delivered it, with the read time, whether the users
-  cover all collaborators or only administrators, and for each user the ID,
-  permission and administrator flag. A failed access read leaves access out
+  memory. The sync states for every repository whether it is public under
+  ledger:CON-0023; internal repositories are not public. It carries access
+  only for a repository read since the scope last delivered it, with the read
+  time, coverage of all collaborators and for each user the ID, permission and
+  administrator flag. A failed access read leaves access out
   of the sync, names the affected owner without exposing credentials and does
   not fail the scope.
 rationale: The ledger scopes reads to viewers by repository access without storing more than it needs.
 decisions:
-  - why:DEC-0036
+  - why:DEC-0037

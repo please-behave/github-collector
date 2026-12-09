@@ -44,9 +44,9 @@ refs and commits. GitHub only returns repositories visible to that credential.
 [GitHub repository listings](https://docs.github.com/en/rest/repos/repos)
 
 Repository access uses the collaborators listing with all affiliations. The
-collector reads the administrators of a public repository through the
-permission filter and discards any other user in the response, so it never
-holds the other collaborators of a public repository. Each repository's next
+collector reads all collaborators of every repository, public ones included,
+and reports whether the repository is public; internal repositories count as
+private. Each repository's next
 read is due one access interval plus a per-repository offset of up to a
 quarter of that interval after the last one, and the cycles that follow reuse
 cached pages with conditional requests. The read needs a credential with push

@@ -39,7 +39,7 @@ pub(crate) struct Repository {
     pub archived: bool,
     pub fork: bool,
     pub pushed_at: Option<DateTime<Utc>>,
-    // An absent flag counts as public, which reads fewer collaborators.
+    // An absent flag counts as public. GitHub marks internal repositories private.
     #[serde(default)]
     pub private: bool,
     owner: Login,
@@ -71,13 +71,6 @@ pub(crate) struct GitHub {
     limits: Limits,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Coverage {
-    All,
-    Administrators,
-}
-
 #[derive(Clone, Serialize)]
 pub(crate) struct AccessUser {
     pub id: u64,
@@ -87,7 +80,6 @@ pub(crate) struct AccessUser {
 
 /// The users read for one repository and the pages that make conditional rereads cheap.
 pub(crate) struct Access {
-    pub coverage: Coverage,
     pub users: Vec<AccessUser>,
     pages: HashMap<Url, Page<Collaborator>>,
 }
@@ -201,8 +193,7 @@ impl GitHub {
         Ok(repositories)
     }
 
-    /// Read the collaborators of a repository: everyone for a private one, only
-    /// administrators for a public one.
+    /// Read all collaborators of a repository, whatever its visibility.
     pub async fn access(
         &mut self,
         client: &Client,
@@ -211,11 +202,6 @@ impl GitHub {
         repository: &Repository,
         previous: Option<&Access>,
     ) -> ReadResult<Access> {
-        let coverage = if repository.private {
-            Coverage::All
-        } else {
-            Coverage::Administrators
-        };
         let mut first = endpoint(
             api,
             &format!(
@@ -227,9 +213,6 @@ impl GitHub {
             .query_pairs_mut()
             .append_pair("affiliation", "all")
             .append_pair("per_page", &PAGE_SIZE.to_string());
-        if coverage == Coverage::Administrators {
-            first.query_pairs_mut().append_pair("permission", "admin");
-        }
         let no_pages = HashMap::new();
         let fetched = read_pages(
             &mut self.limits,
@@ -251,9 +234,6 @@ impl GitHub {
                 .filter(|_| (1..=i64::MAX.cast_unsigned()).contains(&collaborator.id))
                 .ok_or("GitHub returned invalid collaborator metadata")?;
             let administrator = permission == "admin";
-            if coverage == Coverage::Administrators && !administrator {
-                continue;
-            }
             if !ids.insert(collaborator.id) {
                 return Err("GitHub returned duplicate collaborators across pages");
             }
@@ -264,7 +244,6 @@ impl GitHub {
             });
         }
         Ok(Access {
-            coverage,
             users,
             pages: fetched.into_iter().collect(),
         })

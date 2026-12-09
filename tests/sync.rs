@@ -280,7 +280,7 @@ async fn cycles_cache_pages_and_publish_inventory_and_changed_heads() {
     assert_eq!(
         payload["inventory"][1],
         json!({
-            "name": "fork", "default_branch": "main", "archived": true, "fork": true, "last_activity_at": null
+            "name": "fork", "default_branch": "main", "archived": true, "fork": true, "public": true, "last_activity_at": null
         })
     );
     assert_heads(payload, &[("active", SHA1), ("gone", SHA1)]);
@@ -598,6 +598,12 @@ fn private(mut repository: Value) -> Value {
     repository
 }
 
+fn internal(mut repository: Value) -> Value {
+    repository["private"] = json!(true);
+    repository["visibility"] = json!("internal");
+    repository
+}
+
 fn user(id: u64, permission: &str) -> Value {
     let levels = ["pull", "triage", "push", "maintain", "admin"];
     let granted = levels
@@ -628,7 +634,7 @@ const FAST: [(&str, &str); 2] = [
 
 // @verifies REQ-0006 REQ-0004
 #[tokio::test]
-async fn private_repositories_send_all_collaborators_and_public_ones_only_administrators() {
+async fn every_repository_sends_all_collaborators_and_whether_it_is_public() {
     let mock = Mock::start().await;
     mock.script_access();
     let mut collector = mock.collector("acme/*");
@@ -636,14 +642,16 @@ async fn private_repositories_send_all_collaborators_and_public_ones_only_admini
         login("acme", "Organization"),
         Reply::ok(json!([
             private(repo("acme", "closed", Some(PUSH1), false)),
+            internal(repo("acme", "inside", Some(PUSH1), false)),
             repo("acme", "open", Some(PUSH1), false),
         ])),
-        graph(&json!([node(SHA1), node(SHA1)])),
+        graph(&json!([node(SHA1), node(SHA1), node(SHA1)])),
         Reply::ok(json!([
             user(7, "pull"),
             user(8, "maintain"),
             user(9, "admin")
         ])),
+        Reply::ok(json!([user(11, "triage")])),
         Reply::ok(json!([user(9, "admin"), user(10, "push")])),
         Reply::status(204),
     ]);
@@ -653,17 +661,25 @@ async fn private_repositories_send_all_collaborators_and_public_ones_only_admini
         "/orgs/acme/repos",
         "/graphql",
         "/repos/acme/closed/collaborators",
+        "/repos/acme/inside/collaborators",
         "/repos/acme/open/collaborators",
         LEDGER,
     ]);
-    let closed = cycle[3].path.query().unwrap();
-    assert!(closed.contains("affiliation=all") && !closed.contains("permission="));
-    let open = cycle[4].path.query().unwrap();
-    assert!(open.contains("affiliation=all") && open.contains("permission=admin"));
+    for read in &cycle[3..6] {
+        let query = read.path.query().unwrap();
+        assert!(query.contains("affiliation=all") && !query.contains("permission="));
+    }
 
-    let payload = &cycle[5].body;
+    let payload = &cycle[6].body;
     let closed = &access_entry(payload, "closed")["access"];
     assert_eq!(closed["coverage"], "all");
+    assert_eq!(access_entry(payload, "closed")["public"], false);
+    assert_eq!(access_entry(payload, "inside")["public"], false);
+    assert_eq!(
+        access_entry(payload, "inside")["access"]["users"][0]["id"],
+        11
+    );
+    assert_eq!(access_entry(payload, "open")["public"], true);
     assert_eq!(
         closed["users"],
         json!([
@@ -677,10 +693,13 @@ async fn private_repositories_send_all_collaborators_and_public_ones_only_admini
         read_at <= DateTime::parse_from_rfc3339(payload["completed_at"].as_str().unwrap()).unwrap()
     );
     let open = &access_entry(payload, "open")["access"];
-    assert_eq!(open["coverage"], "administrators");
+    assert_eq!(open["coverage"], "all");
     assert_eq!(
         open["users"],
-        json!([{"id": 9, "permission": "admin", "administrator": true}])
+        json!([
+            {"id": 9, "permission": "admin", "administrator": true},
+            {"id": 10, "permission": "push", "administrator": false},
+        ])
     );
 }
 
