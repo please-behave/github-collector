@@ -1,0 +1,19 @@
+id: REQ-0007
+name: Structured logs
+area: operations
+description: >-
+  The collector writes one JSON object per line to standard error as defined
+  by why:DEC-0038: info lines for start and stop, error lines for a failed
+  start and warn lines for a failed GitHub read. It logs every delivery to the
+  ledger as one line "ledger delivery" with owner, scope, duration_ms and, when
+  the ledger answered, ledger_status. A delivery that succeeds is info; a
+  failure is warn with the reason request_failed, ledger_rejected for status
+  400 or 413, or ledger_unexpected_status for any other status. Each delivery
+  attempt, including the retry of a pending delivery, runs in a span with the
+  field request_id, a new UUID, and sends it as the header X-Request-Id under
+  the ledger contract ledger:CON-0029. Failure lines carry a failure class,
+  never the text of a transport error. No line contains a credential, an
+  authorization header or a URL beyond the origin.
+rationale: Operators can tell a quiet collector from a stuck one and join its deliveries with the ledger's logs without exposing credentials.
+decisions:
+  - why:DEC-0038

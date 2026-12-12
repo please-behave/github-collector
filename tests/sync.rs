@@ -15,7 +15,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::DateTime;
-use github_collector::{Collector, Config};
+use github_collector::{Collector, Config, init_logging};
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, task::JoinHandle};
 use url::Url;
@@ -536,7 +536,54 @@ async fn retry_after_and_graphql_primary_reset_are_respected_across_cycles() {
     assert_eq!(remaining[0].headers["if-none-match"], "\"beta\"");
 }
 
-// @verifies REQ-0005
+struct Run {
+    logs: Vec<Value>,
+    raw: String,
+}
+
+impl Run {
+    fn lines(&self, message: &str) -> Vec<&Value> {
+        self.logs
+            .iter()
+            .filter(|line| line["message"] == message)
+            .collect()
+    }
+}
+
+async fn run_cycles(scopes: &'static str, ledger: String, api: String, cycles: u8) -> Run {
+    let child = tokio::task::spawn_blocking(move || {
+        support::command(std::env::current_exe().unwrap())
+            .args(["--exact", "cycle_child", "--nocapture"])
+            .env("GITHUB_COLLECTOR_TEST_API", &api)
+            .env("GITHUB_COLLECTOR_TEST_CYCLES", cycles.to_string())
+            .env("GITHUB_COLLECTOR_LEDGER_URL", &ledger)
+            .env("GITHUB_COLLECTOR_SCOPES", scopes)
+            .env("GITHUB_COLLECTOR_TOKEN_ACME", TOKEN)
+            .env("GITHUB_COLLECTOR_TOKEN_BETA", BETA_TOKEN)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(child.status.success());
+    assert!(!String::from_utf8(child.stdout).unwrap().contains(TOKEN));
+    let raw = String::from_utf8(child.stderr).unwrap();
+    let logs = raw
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    Run { logs, raw }
+}
+
+fn request_id(request: &Received) -> String {
+    let id = request.headers["x-request-id"].to_str().unwrap();
+    let parsed = uuid::Uuid::parse_str(id).unwrap();
+    assert_eq!(parsed.get_version_num(), 7);
+    assert_eq!(parsed.hyphenated().to_string(), id);
+    id.to_owned()
+}
+
+// @verifies REQ-0005 REQ-0007
 #[tokio::test]
 async fn platform_and_ledger_error_logs_omit_response_content_and_credentials() {
     let mock = Mock::start().await;
@@ -554,26 +601,18 @@ async fn platform_and_ledger_error_logs_omit_response_content_and_credentials() 
         },
     ]);
     let endpoint = mock.url.to_string();
-    let child = tokio::task::spawn_blocking(move || {
-        support::command(std::env::current_exe().unwrap())
-            .args(["--exact", "cycle_child", "--nocapture"])
-            .env("GITHUB_COLLECTOR_TEST_API", &endpoint)
-            .env("GITHUB_COLLECTOR_LEDGER_URL", &endpoint)
-            .env("GITHUB_COLLECTOR_SCOPES", "acme/*,beta/*")
-            .env("GITHUB_COLLECTOR_TOKEN_ACME", TOKEN)
-            .env("GITHUB_COLLECTOR_TOKEN_BETA", BETA_TOKEN)
-            .output()
-            .unwrap()
-    })
-    .await
-    .unwrap();
-    assert!(child.status.success());
-    let stderr = String::from_utf8(child.stderr).unwrap();
-    assert!(stderr.contains("Ledger delivery failed for owner acme"));
-    assert!(stderr.contains("GitHub read failed for owner beta"));
-    assert!(!stderr.contains(TOKEN));
-    assert!(!stderr.contains(BETA_TOKEN));
-    assert!(!String::from_utf8(child.stdout).unwrap().contains(TOKEN));
+    let run = run_cycles("acme/*,beta/*", endpoint.clone(), endpoint, 1).await;
+    let delivery = run.lines("ledger delivery");
+    assert_eq!(delivery.len(), 1);
+    assert_eq!(delivery[0]["level"], "WARN");
+    assert_eq!(delivery[0]["owner"], "acme");
+    let read = run.lines("github read failed");
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0]["level"], "WARN");
+    assert_eq!(read[0]["owner"], "beta");
+    assert!(!run.raw.contains(TOKEN));
+    assert!(!run.raw.contains(BETA_TOKEN));
+    assert!(!run.raw.contains("http://"));
     mock.take(&[
         "/users/acme",
         "/orgs/acme/repos",
@@ -583,14 +622,103 @@ async fn platform_and_ledger_error_logs_omit_response_content_and_credentials() 
     ]);
 }
 
+// @verifies REQ-0004 REQ-0007
+#[tokio::test]
+async fn every_delivery_attempt_sends_its_own_request_id_that_its_log_lines_carry() {
+    let mock = Mock::start().await;
+    mock.plan([
+        login("acme", "Organization"),
+        Reply::ok(json!([])).header("etag", "\"acme\""),
+        Reply::status(500),
+        Reply::status(304),
+        Reply::status(204),
+        Reply::status(204),
+    ]);
+    let endpoint = mock.url.to_string();
+    let run = run_cycles("acme/*", endpoint.clone(), endpoint, 2).await;
+    let received = mock.take(&[
+        "/users/acme",
+        "/orgs/acme/repos",
+        LEDGER,
+        "/orgs/acme/repos",
+        LEDGER,
+        LEDGER,
+    ]);
+    let sent: Vec<_> = received
+        .iter()
+        .filter(|request| request.path.path() == LEDGER)
+        .map(request_id)
+        .collect();
+    let logged: Vec<_> = run
+        .lines("ledger delivery")
+        .iter()
+        .map(|line| line["span"]["request_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(sent, logged);
+    assert_eq!(
+        sent.iter().collect::<std::collections::HashSet<_>>().len(),
+        3
+    );
+}
+
+// @verifies REQ-0004 REQ-0007
+#[tokio::test]
+async fn the_outcome_of_a_delivery_is_one_line_with_level_reason_and_status() {
+    for (status, level, reason) in [
+        (204, "INFO", None),
+        (400, "WARN", Some("ledger_rejected")),
+        (413, "WARN", Some("ledger_rejected")),
+        (500, "WARN", Some("ledger_unexpected_status")),
+    ] {
+        let mock = Mock::start().await;
+        mock.plan([
+            login("acme", "Organization"),
+            Reply::ok(json!([])),
+            Reply::status(status),
+        ]);
+        let endpoint = mock.url.to_string();
+        let run = run_cycles("acme/*", endpoint.clone(), endpoint, 1).await;
+        mock.take(&["/users/acme", "/orgs/acme/repos", LEDGER]);
+        let lines = run.lines("ledger delivery");
+        assert_eq!(lines.len(), 1, "status {status}");
+        assert_eq!(lines[0]["level"], level);
+        assert_eq!(lines[0]["owner"], "acme");
+        assert_eq!(lines[0]["scope"], "acme/*");
+        assert_eq!(lines[0]["ledger_status"], status);
+        assert_eq!(lines[0].get("reason").and_then(Value::as_str), reason);
+        assert!(lines[0]["duration_ms"].is_number());
+    }
+}
+
+// @verifies REQ-0004 REQ-0007
+#[tokio::test]
+async fn a_refused_connection_is_a_warning_without_status_and_without_the_address() {
+    let mock = Mock::start().await;
+    mock.plan([login("acme", "Organization"), Reply::ok(json!([]))]);
+    let api = mock.url.to_string();
+    let run = run_cycles("acme/*", "http://127.0.0.1:1/".into(), api, 1).await;
+    mock.take(&["/users/acme", "/orgs/acme/repos"]);
+    let lines = run.lines("ledger delivery");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["level"], "WARN");
+    assert_eq!(lines[0]["reason"], "request_failed");
+    assert!(lines[0].get("ledger_status").is_none());
+    assert!(!run.raw.contains("127.0.0.1"));
+}
+
 #[tokio::test]
 async fn cycle_child() {
     let Ok(endpoint) = std::env::var("GITHUB_COLLECTOR_TEST_API") else {
         return;
     };
+    init_logging().unwrap();
     let config = Config::from_env().unwrap();
     let mut collector = Collector::with_github_url(config, endpoint.parse().unwrap()).unwrap();
-    collector.cycle().await;
+    let cycles: u8 =
+        std::env::var("GITHUB_COLLECTOR_TEST_CYCLES").map_or(1, |value| value.parse().unwrap());
+    for _ in 0..cycles {
+        collector.cycle().await;
+    }
 }
 
 fn private(mut repository: Value) -> Value {

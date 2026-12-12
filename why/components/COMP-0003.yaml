@@ -7,6 +7,7 @@ scope:
   - Decides when each repository's access is read again and keeps it in memory.
   - Builds one platform sync per successfully read scope and sends it to the ledger.
   - Omits a failed scope from the cycle and retries a delivery with its original times.
+  - Logs start, stop, failures and every delivery as structured lines and sends a request ID with each delivery.
 out_of_scope:
   - description: Validating the environment.
     owner: COMP-0001
@@ -17,6 +18,7 @@ must_not:
   - Report a scope that was not read completely as completed.
 files:
   - src/lib.rs
+  - src/logging.rs
   - src/main.rs
   - src/sync.rs
 depends_on:
@@ -28,3 +30,4 @@ requirements:
   - REQ-0004
   - REQ-0005
   - REQ-0006
+  - REQ-0007

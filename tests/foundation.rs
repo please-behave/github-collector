@@ -2,11 +2,13 @@ mod support;
 
 use std::process::Command;
 
-use github_collector::{Collector, Config};
+use github_collector::{Collector, Config, init_logging};
+use serde_json::Value;
 
 const TOKEN: &str = "synthetic-token";
 const TOKEN_VARIABLE: &str = "GITHUB_COLLECTOR_TOKEN_MY_ORG";
 const SCOPES_VARIABLE: &str = "GITHUB_COLLECTOR_SCOPES";
+const LOG_VARIABLE: &str = "GITHUB_COLLECTOR_LOG";
 const LEDGER_VARIABLE: &str = "GITHUB_COLLECTOR_LEDGER_URL";
 
 fn collector() -> Command {
@@ -17,8 +19,30 @@ fn assert_config_error(command: &mut Command, variable: &str, diagnostic: &str) 
     let output = command.output().expect("run collector");
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, b"");
-    let stderr = String::from_utf8(output.stderr).expect("UTF-8 diagnostic");
-    assert_eq!(stderr.trim_end(), format!("{variable} {diagnostic}"));
+    let lines = log_lines(&output.stderr);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["level"], "ERROR");
+    assert_eq!(lines[0]["message"], format!("{variable} {diagnostic}"));
+}
+
+fn log_lines(stderr: &[u8]) -> Vec<Value> {
+    String::from_utf8(stderr.to_vec())
+        .expect("UTF-8 log")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("JSON log line"))
+        .collect()
+}
+
+// @verifies REQ-0001 REQ-0007
+#[test]
+fn an_invalid_log_filter_fails_the_start_and_names_the_variable() {
+    for value in ["info,=", "loud[", "="] {
+        assert_config_error(
+            collector().env(LOG_VARIABLE, value),
+            LOG_VARIABLE,
+            "must be a tracing filter directive such as info",
+        );
+    }
 }
 
 // @verifies REQ-0001
@@ -127,6 +151,7 @@ fn shutdown_child() {
     if std::env::var_os("GITHUB_COLLECTOR_TEST_SHUTDOWN").is_none() {
         return;
     }
+    init_logging().expect("initialize logging");
     let config = Config::from_env().expect("configure collector");
     let api = "http://127.0.0.1:1/".parse().unwrap();
     tokio::runtime::Builder::new_current_thread()
@@ -142,7 +167,7 @@ fn shutdown_child() {
         });
 }
 
-// @verifies REQ-0002
+// @verifies REQ-0002 REQ-0007
 #[cfg(unix)]
 #[test]
 fn valid_configuration_runs_until_sigterm_or_sigint() {
@@ -179,7 +204,7 @@ fn valid_configuration_runs_until_sigterm_or_sigint() {
             remaining
         });
         let readiness = ready_rx.recv_timeout(timeout);
-        if !matches!(&readiness, Ok(line) if line.trim_end() == "GitHub collector started") {
+        if !matches!(&readiness, Ok(line) if message(line) == "github collector started") {
             let _ = child.kill();
             let _ = child.wait();
             panic!("collector did not start: {readiness:?}");
@@ -210,7 +235,19 @@ fn valid_configuration_runs_until_sigterm_or_sigint() {
             "collector exited with {status} after {signal}"
         );
         let logs = reader.join().unwrap();
-        assert!(logs.trim_end().ends_with("GitHub collector stopped"));
+        let stopped = logs.lines().last().expect("shutdown log");
+        assert_eq!(message(stopped), "github collector stopped");
+        assert_eq!(
+            serde_json::from_str::<Value>(stopped).unwrap()["level"],
+            "INFO"
+        );
         assert!(!logs.contains(TOKEN));
     }
+}
+
+fn message(line: &str) -> String {
+    serde_json::from_str::<Value>(line.trim_end()).map_or_else(
+        |_| line.to_owned(),
+        |value| value["message"].as_str().unwrap_or_default().to_owned(),
+    )
 }

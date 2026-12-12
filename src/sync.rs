@@ -9,7 +9,9 @@ use std::{
 use chrono::{DateTime, SecondsFormat, Utc};
 use reqwest::{Client, StatusCode};
 use serde::{Serialize, Serializer};
+use tracing::Instrument;
 use url::Url;
+use uuid::Uuid;
 
 use crate::{
     config::{Config, Owner},
@@ -49,13 +51,13 @@ impl Collector {
 
     pub async fn run_until_shutdown(&mut self) -> io::Result<()> {
         let shutdown = shutdown_signal()?;
-        eprintln!("GitHub collector started");
+        tracing::info!("github collector started");
         tokio::select! {
             biased;
             () = shutdown => {}
             () = self.run() => {}
         }
-        eprintln!("GitHub collector stopped");
+        tracing::info!("github collector stopped");
         Ok(())
     }
 
@@ -150,7 +152,7 @@ impl OwnerState {
         let mut repositories = match self.github.list(client, api, owner, &config.token).await {
             Ok(repositories) => repositories,
             Err(error) => {
-                eprintln!("GitHub read failed for owner {owner}: {error}");
+                tracing::warn!(owner, error, "github read failed");
                 return;
             }
         };
@@ -224,9 +226,7 @@ impl OwnerState {
                 failures.get(selector)
             };
             if let Some(error) = failure {
-                eprintln!(
-                    "GitHub read failed for owner {owner}, scope {owner}/{selector}: {error}"
-                );
+                tracing::warn!(owner, scope = %format_args!("{owner}/{selector}"), error, "github read failed");
                 continue;
             }
 
@@ -359,8 +359,12 @@ impl OwnerState {
             }
         }
         if let Some((name, error)) = first_error {
-            eprintln!(
-                "GitHub access read failed for owner {owner}, {failures} repositories, first {owner}/{name}: {error}"
+            tracing::warn!(
+                owner,
+                failures,
+                first_repository = %format_args!("{owner}/{name}"),
+                error,
+                "github access read failed"
             );
         }
     }
@@ -382,35 +386,76 @@ impl ScopeState {
         owner: &str,
         delivery: Delivery,
     ) -> bool {
+        let request_id = Uuid::now_v7();
+        // An error-level span stays enabled when the filter drops info, so every line of a
+        // delivery keeps its request ID.
+        let span = tracing::error_span!("delivery", request_id = %request_id);
+        let started = Instant::now();
         let response = client
             .post(ledger.clone())
+            .header("x-request-id", request_id.to_string())
             .json(&delivery.snapshot)
             .send()
+            .instrument(span.clone())
             .await;
-        let scope = &delivery.snapshot.scope;
-        if let Ok(response) = response {
-            let status = response.status();
-            if status == StatusCode::NO_CONTENT {
-                self.reported = delivery.reported;
-                self.reported_access = delivery.reported_access;
-                return true;
-            }
-            eprintln!(
-                "Ledger delivery failed for owner {owner}, scope {scope}: HTTP {}",
-                status.as_u16()
-            );
-            if matches!(
-                status,
-                StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE
-            ) {
-                // Rebuild a rejected snapshot on a later cycle as the inventory may change.
-                return true;
-            }
-        } else {
-            eprintln!("Ledger delivery failed for owner {owner}, scope {scope}: request failed");
+        let outcome = Outcome {
+            owner,
+            scope: &delivery.snapshot.scope,
+            duration_ms: started.elapsed().as_secs_f64() * 1_000.0,
+        };
+        let _entered = span.enter();
+        let Ok(response) = response else {
+            outcome.log_failure("request_failed", None);
+            self.pending = Some(delivery);
+            return false;
+        };
+        let status = response.status();
+        if status == StatusCode::NO_CONTENT {
+            outcome.log_success(status);
+            self.reported = delivery.reported;
+            self.reported_access = delivery.reported_access;
+            return true;
         }
+        if matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE
+        ) {
+            outcome.log_failure("ledger_rejected", Some(status));
+            // Rebuild a rejected snapshot on a later cycle as the inventory may change.
+            return true;
+        }
+        outcome.log_failure("ledger_unexpected_status", Some(status));
         self.pending = Some(delivery);
         false
+    }
+}
+
+struct Outcome<'a> {
+    owner: &'a str,
+    scope: &'a str,
+    duration_ms: f64,
+}
+
+impl Outcome<'_> {
+    fn log_success(&self, status: StatusCode) {
+        tracing::info!(
+            owner = self.owner,
+            scope = self.scope,
+            duration_ms = self.duration_ms,
+            ledger_status = status.as_u16(),
+            "ledger delivery"
+        );
+    }
+
+    fn log_failure(&self, reason: &str, status: Option<StatusCode>) {
+        tracing::warn!(
+            owner = self.owner,
+            scope = self.scope,
+            duration_ms = self.duration_ms,
+            ledger_status = status.map(|status| status.as_u16()),
+            reason,
+            "ledger delivery"
+        );
     }
 }
 
