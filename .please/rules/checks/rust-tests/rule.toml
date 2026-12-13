@@ -1,3 +1,6 @@
+kind = "please-behave/rule"
+format = 2
+
 id = "rust-tests"
 version = "1.2"
 name = "Rust tests"
@@ -18,5 +21,5 @@ changed_files = [
   "Cargo.lock",
   ".cargo/**",
   "mise.toml",
-  ".please/checks/rust-tests/**",
+  ".please/rules/checks/rust-tests/**",
 ]

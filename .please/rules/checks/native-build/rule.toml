@@ -1,3 +1,6 @@
+kind = "please-behave/rule"
+format = 2
+
 id = "native-build"
 version = "1.2"
 name = "Native build"
@@ -17,5 +20,5 @@ changed_files = [
   "Cargo.lock",
   ".cargo/**",
   "mise.toml",
-  ".please/checks/native-build/**",
+  ".please/rules/checks/native-build/**",
 ]

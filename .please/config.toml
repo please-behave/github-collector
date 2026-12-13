@@ -1,3 +1,6 @@
+kind = "please-behave/project"
+format = 2
+
 project = "GitHub Collector"
 max_display_files = 5
 
