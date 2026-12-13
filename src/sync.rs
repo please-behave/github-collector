@@ -92,6 +92,7 @@ struct OwnerState {
     github: GitHub,
     heads: BTreeMap<String, CachedHead>,
     access: BTreeMap<String, CachedAccess>,
+    administrators: Option<CachedOwnerAdministrators>,
     scopes: BTreeMap<String, ScopeState>,
 }
 
@@ -114,6 +115,11 @@ struct CachedAccess {
     access: Access,
 }
 
+struct CachedOwnerAdministrators {
+    due: Instant,
+    report: OwnerAdministrators,
+}
+
 impl CachedAccess {
     fn is_current(&self, repo: &Repository) -> bool {
         !repo.archived && self.node_id == repo.node_id
@@ -124,6 +130,7 @@ impl CachedAccess {
 struct ScopeState {
     reported: BTreeMap<String, HeadIdentity>,
     reported_access: BTreeMap<String, DateTime<Utc>>,
+    reported_administrators: Option<DateTime<Utc>>,
     pending: Option<Delivery>,
 }
 
@@ -217,6 +224,10 @@ impl OwnerState {
 
         self.read_access(client, api, access_interval, owner, config, &repositories)
             .await;
+        if config.scopes.contains("*") {
+            self.read_owner_administrators(client, api, access_interval, owner, config)
+                .await;
+        }
 
         let completed_at = Utc::now();
         for selector in &config.scopes {
@@ -282,6 +293,14 @@ impl OwnerState {
                 completed_at,
                 inventory,
                 heads,
+                owner_administrators: self
+                    .administrators
+                    .as_ref()
+                    .filter(|cached| {
+                        selector == "*"
+                            && state.reported_administrators != Some(cached.report.read_at)
+                    })
+                    .map(|cached| cached.report.clone()),
             };
             let delivery = Delivery {
                 snapshot,
@@ -294,6 +313,41 @@ impl OwnerState {
 }
 
 impl OwnerState {
+    async fn read_owner_administrators(
+        &mut self,
+        client: &Client,
+        api: &Url,
+        interval: Duration,
+        owner: &str,
+        config: &Owner,
+    ) {
+        if self
+            .administrators
+            .as_ref()
+            .is_some_and(|cached| cached.due > Instant::now())
+        {
+            return;
+        }
+        let coverage = match self
+            .github
+            .owner_administrators(client, api, owner, &config.token)
+            .await
+        {
+            Ok(users) => OwnerAdministratorCoverage::Known { users },
+            Err(error) => {
+                tracing::warn!(owner, error, "github owner administrator read failed");
+                OwnerAdministratorCoverage::Unknown
+            }
+        };
+        self.administrators = Some(CachedOwnerAdministrators {
+            due: Instant::now() + interval,
+            report: OwnerAdministrators {
+                read_at: Utc::now(),
+                coverage,
+            },
+        });
+    }
+
     fn inventory(
         access: &BTreeMap<String, CachedAccess>,
         entries: &[(&String, &Repository)],
@@ -414,6 +468,9 @@ impl ScopeState {
             outcome.log_success(status);
             self.reported = delivery.reported;
             self.reported_access = delivery.reported_access;
+            if let Some(report) = delivery.snapshot.owner_administrators {
+                self.reported_administrators = Some(report.read_at);
+            }
             return true;
         }
         if matches!(
@@ -469,6 +526,23 @@ struct Snapshot {
     completed_at: DateTime<Utc>,
     inventory: Vec<InventoryEntry>,
     heads: Vec<Head>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner_administrators: Option<OwnerAdministrators>,
+}
+
+#[derive(Clone, Serialize)]
+struct OwnerAdministrators {
+    #[serde(serialize_with = "timestamp")]
+    read_at: DateTime<Utc>,
+    #[serde(flatten)]
+    coverage: OwnerAdministratorCoverage,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "coverage", rename_all = "snake_case")]
+enum OwnerAdministratorCoverage {
+    Known { users: Vec<u64> },
+    Unknown,
 }
 
 #[derive(Serialize)]

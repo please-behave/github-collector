@@ -11,6 +11,7 @@ This directory records the GitHub collector's requirements and decisions. The [s
 - [REQ-0005](requirements/REQ-0005.yaml) Respect GitHub rate limits
 - [REQ-0006](requirements/REQ-0006.yaml) Collect repository access
 - [REQ-0007](requirements/REQ-0007.yaml) Structured logs
+- [REQ-0008](requirements/REQ-0008.yaml) Collect owner administrators
 - [COMP-0001](components/COMP-0001.yaml) Environment Configuration
 - [COMP-0002](components/COMP-0002.yaml) GitHub Access
 - [COMP-0003](components/COMP-0003.yaml) Collection Lifecycle and Delivery

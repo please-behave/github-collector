@@ -1,0 +1,18 @@
+id: REQ-0008
+name: Collect owner administrators
+area: collection
+description: >-
+  For each owner/* scope, the collector must read owner administrators on
+  first sighting and again after each GITHUB_COLLECTOR_ACCESS_INTERVAL_SECONDS.
+  For a GitHub organization it reads every page of the members endpoint
+  filtered by role=admin, using conditional requests and caching pages and
+  ETags in memory. The credential needs the organization Members read
+  permission for fine-grained tokens and GitHub Apps, or read:org for classic
+  tokens, and must be able to read concealed as well as public members. For a
+  personal owner the account's own user ID is the sole administrator.
+  The collector reports the user IDs and read time under ledger:CON-0023, or
+  reports unknown with the read time when the list cannot be read, including
+  GitHub responses of 403 or 404. The rest of the scope still syncs.
+rationale: The ledger derives authority over an owner from the platform's owner roles.
+decisions:
+  - why:DEC-0043

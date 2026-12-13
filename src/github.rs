@@ -17,6 +17,7 @@ use url::Url;
 use crate::config::valid_name;
 
 const PAGE_SIZE: usize = 100;
+const MAX_OWNER_ADMINISTRATORS: usize = 10_000;
 const HEAD_BATCH_SIZE: usize = 100;
 const HEAD_QUERY: &str = r"
     query DefaultBranchHeads($ids: [ID!]!) {
@@ -53,8 +54,19 @@ struct Login {
 #[derive(Deserialize)]
 struct Account {
     login: String,
+    id: Option<u64>,
     #[serde(rename = "type")]
     kind: String,
+}
+
+struct InventorySource {
+    url: Url,
+    account: Account,
+}
+
+#[derive(Clone, Deserialize)]
+struct Member {
+    id: u64,
 }
 
 #[derive(Clone)]
@@ -66,8 +78,9 @@ struct Page<T> {
 
 #[derive(Default)]
 pub(crate) struct GitHub {
-    list_url: Option<Url>,
+    inventory_source: Option<InventorySource>,
     pages: HashMap<Url, Page<Repository>>,
+    administrator_pages: HashMap<Url, Page<Member>>,
     limits: Limits,
 }
 
@@ -156,19 +169,18 @@ impl GitHub {
         owner: &str,
         token: &HeaderValue,
     ) -> ReadResult<BTreeMap<String, Repository>> {
-        let first = if let Some(first) = &self.list_url {
-            first.clone()
+        let source = if let Some(source) = &self.inventory_source {
+            source
         } else {
-            let first = self.list_url(client, api, owner, token).await?;
-            self.list_url = Some(first.clone());
-            first
+            let source = self.inventory_source(client, api, owner, token).await?;
+            self.inventory_source.insert(source)
         };
         let fetched = read_pages(
             &mut self.limits,
             client,
             api,
             token,
-            &first,
+            &source.url,
             &self.pages,
             "invalid GitHub repository page",
         )
@@ -231,7 +243,7 @@ impl GitHub {
             let permission = collaborator
                 .permissions
                 .highest()
-                .filter(|_| (1..=i64::MAX.cast_unsigned()).contains(&collaborator.id))
+                .filter(|_| valid_user_id(collaborator.id))
                 .ok_or("GitHub returned invalid collaborator metadata")?;
             let administrator = permission == "admin";
             if !ids.insert(collaborator.id) {
@@ -249,13 +261,63 @@ impl GitHub {
         })
     }
 
-    async fn list_url(
+    pub async fn owner_administrators(
         &mut self,
         client: &Client,
         api: &Url,
         owner: &str,
         token: &HeaderValue,
-    ) -> ReadResult<Url> {
+    ) -> ReadResult<Vec<u64>> {
+        let account = &self
+            .inventory_source
+            .as_ref()
+            .ok_or("GitHub owner has not been identified")?
+            .account;
+        if account.kind == "User" {
+            let id = account
+                .id
+                .filter(|id| valid_user_id(*id))
+                .ok_or("GitHub returned an invalid personal owner ID")?;
+            return Ok(vec![id]);
+        }
+
+        let mut first = endpoint(api, &format!("orgs/{owner}/members"))?;
+        first
+            .query_pairs_mut()
+            .append_pair("role", "admin")
+            .append_pair("per_page", &PAGE_SIZE.to_string());
+        let fetched = read_pages(
+            &mut self.limits,
+            client,
+            api,
+            token,
+            &first,
+            &self.administrator_pages,
+            "invalid GitHub organization member page",
+        )
+        .await?;
+        let mut ids = HashSet::new();
+        let mut users = Vec::new();
+        for member in fetched.iter().flat_map(|(_, page)| &page.items) {
+            if !valid_user_id(member.id) || !ids.insert(member.id) {
+                return Err("GitHub returned invalid organization owner IDs");
+            }
+            if users.len() == MAX_OWNER_ADMINISTRATORS {
+                return Err("GitHub organization owners exceed the platform sync limit");
+            }
+            users.push(member.id);
+        }
+        self.administrator_pages = fetched.into_iter().collect();
+        Ok(users)
+    }
+
+    async fn inventory_source(
+        &mut self,
+        client: &Client,
+        api: &Url,
+        owner: &str,
+        token: &HeaderValue,
+    ) -> ReadResult<InventorySource> {
         let account_url = endpoint(api, &format!("users/{owner}"))?;
         let account: Account = self
             .limits
@@ -295,7 +357,7 @@ impl GitHub {
             .append_pair("per_page", &PAGE_SIZE.to_string())
             .append_pair("sort", "created")
             .append_pair("direction", "asc");
-        Ok(url)
+        Ok(InventorySource { url, account })
     }
 
     pub async fn heads(
@@ -451,6 +513,10 @@ async fn read_pages<T: Clone + DeserializeOwned>(
         page_number += 1;
     }
     Ok(pages)
+}
+
+fn valid_user_id(id: u64) -> bool {
+    (1..=i64::MAX.cast_unsigned()).contains(&id)
 }
 
 fn valid_branch(branch: &str) -> bool {

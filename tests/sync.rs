@@ -23,6 +23,7 @@ use url::Url;
 const TOKEN: &str = "synthetic-github-credential";
 const BETA_TOKEN: &str = "synthetic-beta-credential";
 const LEDGER: &str = "/v1/facts/platform-syncs";
+const MEMBERS: &str = "/orgs/acme/members";
 const PUSH1: &str = "2026-11-01T10:00:00Z";
 const PUSH2: &str = "2026-11-01T11:00:00Z";
 const SHA1: &str = "1111111111111111111111111111111111111111";
@@ -42,6 +43,7 @@ struct Script {
     received: Vec<Received>,
     // Without it a collaborators request gets a 404 and stays out of the record.
     scripted_access: bool,
+    scripted_administrators: bool,
 }
 
 struct Received {
@@ -70,6 +72,10 @@ impl Mock {
 
     fn script_access(&self) {
         self.state.lock().unwrap().scripted_access = true;
+    }
+
+    fn script_administrators(&self) {
+        self.state.lock().unwrap().scripted_administrators = true;
     }
 
     fn plan(&self, replies: impl IntoIterator<Item = Reply>) {
@@ -153,6 +159,9 @@ async fn receive(State(state): State<Shared>, request: Request) -> Response {
     if !script.scripted_access && parts.uri.path().ends_with("/collaborators") {
         return StatusCode::NOT_FOUND.into_response();
     }
+    if !script.scripted_administrators && parts.uri.path().ends_with("/members") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     script.received.push(Received {
         path: parts.uri,
         headers: parts.headers,
@@ -194,7 +203,7 @@ impl Reply {
 }
 
 fn login(owner: &str, kind: &str) -> Reply {
-    Reply::ok(json!({"login": owner, "type": kind}))
+    Reply::ok(json!({"login": owner, "type": kind, "id": 42}))
 }
 
 fn repo(owner: &str, name: &str, pushed: Option<&str>, archived: bool) -> Value {
@@ -759,6 +768,139 @@ const FAST: [(&str, &str); 2] = [
     ("GITHUB_COLLECTOR_INTERVAL_SECONDS", "1"),
     ("GITHUB_COLLECTOR_ACCESS_INTERVAL_SECONDS", "1"),
 ];
+
+// @verifies REQ-0008
+#[tokio::test]
+async fn organization_administrators_are_paginated_and_reread_conditionally() {
+    let mock = Mock::start().await;
+    mock.script_administrators();
+    let mut collector = mock.collector_with("acme/*", &FAST);
+    mock.plan([
+        login("acme", "Organization"),
+        Reply::ok(json!([])).header("etag", "\"repos\""),
+        Reply::ok(json!([{"id": 17}]))
+            .header("etag", "\"owners-1\"")
+            .header(
+                "link",
+                format!("<{MEMBERS}?role=admin&per_page=100&page=2>; rel=\"next\""),
+            ),
+        Reply::ok(json!([{"id": 23}])).header("etag", "\"owners-2\""),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let first = mock.take(&["/users/acme", "/orgs/acme/repos", MEMBERS, MEMBERS, LEDGER]);
+    assert_eq!(first[2].path.query(), Some("role=admin&per_page=100"));
+    assert_eq!(
+        first[3].path.query(),
+        Some("role=admin&per_page=100&page=2")
+    );
+    let first_report = &first[4].body["owner_administrators"];
+    assert_eq!(first_report["coverage"], "known");
+    assert_eq!(first_report["users"], json!([17, 23]));
+    let read_at = DateTime::parse_from_rfc3339(first_report["read_at"].as_str().unwrap()).unwrap();
+    let completed =
+        DateTime::parse_from_rfc3339(first[4].body["completed_at"].as_str().unwrap()).unwrap();
+    assert!(read_at <= completed);
+
+    mock.plan([Reply::status(304), Reply::status(204)]);
+    collector.cycle().await;
+    let early = mock.take(&["/orgs/acme/repos", LEDGER]);
+    assert!(early[1].body.get("owner_administrators").is_none());
+
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    mock.plan([
+        Reply::status(304),
+        Reply::status(304),
+        Reply::status(304),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let due = mock.take(&["/orgs/acme/repos", MEMBERS, MEMBERS, LEDGER]);
+    assert_eq!(due[1].headers["if-none-match"], "\"owners-1\"");
+    assert_eq!(due[2].headers["if-none-match"], "\"owners-2\"");
+    let refreshed = &due[3].body["owner_administrators"];
+    assert_eq!(refreshed["coverage"], "known");
+    assert_eq!(refreshed["users"], first_report["users"]);
+    assert_ne!(refreshed["read_at"], first_report["read_at"]);
+}
+
+// @verifies REQ-0008
+#[tokio::test]
+async fn personal_owner_administrators_are_delivered_only_to_the_owner_scope() {
+    let mock = Mock::start().await;
+    mock.script_administrators();
+    let mut collector = mock.collector("acme/*,acme/repo");
+    mock.plan([
+        login("acme", "User"),
+        Reply::ok(json!({"login": "acme", "id": 42})),
+        Reply::ok(json!([repo("acme", "repo", Some(PUSH1), false)])).header("etag", "\"repos\""),
+        graph(&json!([node(SHA1)])),
+        Reply::status(500),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let first = mock.take(&[
+        "/users/acme",
+        "/user",
+        "/user/repos",
+        "/graphql",
+        LEDGER,
+        LEDGER,
+    ]);
+    assert_eq!(first[4].body["scope"], "acme/*");
+    assert_eq!(first[4].body["owner_administrators"]["coverage"], "known");
+    assert_eq!(first[4].body["owner_administrators"]["users"], json!([42]));
+    assert_eq!(first[5].body["scope"], "acme/repo");
+    assert!(first[5].body.get("owner_administrators").is_none());
+
+    mock.plan([
+        Reply::status(304),
+        Reply::status(204),
+        Reply::status(204),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let retried = mock.take(&["/user/repos", LEDGER, LEDGER, LEDGER]);
+    assert_eq!(retried[1].body, first[4].body);
+    assert!(retried[2].body.get("owner_administrators").is_none());
+}
+
+// @verifies REQ-0008
+#[tokio::test]
+async fn denied_organization_administrator_reads_keep_inventory_and_repository_access() {
+    for status in [403, 404] {
+        let mock = Mock::start().await;
+        mock.script_administrators();
+        mock.script_access();
+        let mut collector = mock.collector("acme/*");
+        mock.plan([
+            login("acme", "Organization"),
+            Reply::ok(json!([repo("acme", "repo", Some(PUSH1), false)])),
+            graph(&json!([node(SHA1)])),
+            Reply::ok(json!([user(42, "admin")])),
+            Reply::status(status),
+            Reply::status(204),
+        ]);
+        collector.cycle().await;
+        let cycle = mock.take(&[
+            "/users/acme",
+            "/orgs/acme/repos",
+            "/graphql",
+            "/repos/acme/repo/collaborators",
+            MEMBERS,
+            LEDGER,
+        ]);
+        let payload = &cycle[5].body;
+        let report = &payload["owner_administrators"];
+        assert_eq!(report["coverage"], "unknown");
+        assert!(report.get("users").is_none());
+        assert_eq!(
+            access_entry(payload, "repo")["access"]["users"][0]["id"],
+            42
+        );
+        assert_heads(payload, &[("repo", SHA1)]);
+    }
+}
 
 // @verifies REQ-0006 REQ-0004
 #[tokio::test]

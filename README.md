@@ -9,3 +9,9 @@ The GitHub collector supplies repository inventory and default-branch observatio
 The collector runs periodic GitHub syncs and sends each completed scope to
 the ledger's internal platform-sync endpoint. See the [collector requirements](why/README.md)
 for its configuration and GitHub API behavior.
+
+Collecting organization owners for an `owner/*` scope requires the organization
+permission **Members: read** for fine-grained personal access tokens and GitHub
+Apps, or the `read:org` scope for classic personal access tokens. Use a
+credential that can read concealed as well as public organization members.
+[GitHub organization members](https://docs.github.com/en/rest/orgs/members#list-organization-members)
