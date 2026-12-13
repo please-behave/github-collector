@@ -24,6 +24,7 @@ const TOKEN: &str = "synthetic-github-credential";
 const BETA_TOKEN: &str = "synthetic-beta-credential";
 const LEDGER: &str = "/v1/facts/platform-syncs";
 const MEMBERS: &str = "/orgs/acme/members";
+const PROPERTIES: &str = "/orgs/acme/properties/values";
 const PUSH1: &str = "2026-11-01T10:00:00Z";
 const PUSH2: &str = "2026-11-01T11:00:00Z";
 const SHA1: &str = "1111111111111111111111111111111111111111";
@@ -44,6 +45,7 @@ struct Script {
     // Without it a collaborators request gets a 404 and stays out of the record.
     scripted_access: bool,
     scripted_administrators: bool,
+    scripted_properties: bool,
 }
 
 struct Received {
@@ -76,6 +78,10 @@ impl Mock {
 
     fn script_administrators(&self) {
         self.state.lock().unwrap().scripted_administrators = true;
+    }
+
+    fn script_properties(&self) {
+        self.state.lock().unwrap().scripted_properties = true;
     }
 
     fn plan(&self, replies: impl IntoIterator<Item = Reply>) {
@@ -160,6 +166,9 @@ async fn receive(State(state): State<Shared>, request: Request) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     if !script.scripted_administrators && parts.uri.path().ends_with("/members") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if !script.scripted_properties && parts.uri.path().ends_with("/properties/values") {
         return StatusCode::NOT_FOUND.into_response();
     }
     script.received.push(Received {
@@ -1116,4 +1125,139 @@ async fn a_rate_limited_access_read_leaves_access_out_and_pauses_requests() {
 
     collector.cycle().await;
     mock.take(&[]);
+}
+
+fn property(name: &str, value: &Value) -> Value {
+    json!({"property_name": name, "value": value})
+}
+
+// @verifies REQ-0009
+#[tokio::test]
+async fn organization_properties_are_paginated_reported_per_repository_and_reread_conditionally() {
+    let mock = Mock::start().await;
+    mock.script_properties();
+    let mut collector = mock.collector_with("acme/*", &FAST);
+    mock.plan([
+        login("acme", "Organization"),
+        Reply::ok(json!([
+            repo("acme", "one", None, true),
+            repo("acme", "two", None, true),
+            repo("acme", "three", None, true)
+        ]))
+        .header("etag", "\"repos\""),
+        Reply::ok(json!([{
+            "repository_full_name": "acme/one",
+            "properties": [
+                property("team", &json!("core")),
+                property("tiers", &json!(["gold", "silver"])),
+                property("unset", &Value::Null),
+            ],
+        }]))
+        .header("etag", "\"props-1\"")
+        .header(
+            "link",
+            format!("<{PROPERTIES}?per_page=100&page=2>; rel=\"next\""),
+        ),
+        Reply::ok(json!([{
+            "repository_full_name": "acme/two",
+            "properties": [property("unset", &Value::Null)],
+        }]))
+        .header("etag", "\"props-2\""),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let first = mock.take(&[
+        "/users/acme",
+        "/orgs/acme/repos",
+        PROPERTIES,
+        PROPERTIES,
+        LEDGER,
+    ]);
+    assert_eq!(first[2].path.query(), Some("per_page=100"));
+    assert_eq!(first[3].path.query(), Some("per_page=100&page=2"));
+    let payload = &first[4].body;
+    assert!(payload.get("properties_unknown").is_none());
+    let properties = |name| access_entry(payload, name)["properties"].clone();
+    assert_eq!(
+        properties("one"),
+        json!({"team": "core", "tiers": ["gold", "silver"]})
+    );
+    assert_eq!(properties("two"), json!({}));
+    assert_eq!(properties("three"), json!({}));
+
+    mock.plan([Reply::status(304), Reply::status(204)]);
+    collector.cycle().await;
+    let early = mock.take(&["/orgs/acme/repos", LEDGER]);
+    assert!(
+        early[1].body["inventory"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry.get("properties").is_none())
+    );
+
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    mock.plan([
+        Reply::status(304),
+        Reply::status(304),
+        Reply::status(304),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let due = mock.take(&["/orgs/acme/repos", PROPERTIES, PROPERTIES, LEDGER]);
+    assert_eq!(due[1].headers["if-none-match"], "\"props-1\"");
+    assert_eq!(due[2].headers["if-none-match"], "\"props-2\"");
+    assert_eq!(
+        access_entry(&due[3].body, "one")["properties"],
+        properties("one")
+    );
+}
+
+// @verifies REQ-0009
+#[tokio::test]
+async fn denied_property_reads_report_unknown_and_keep_the_rest_of_the_sync() {
+    for status in [403, 404] {
+        let mock = Mock::start().await;
+        mock.script_properties();
+        let mut collector = mock.collector("acme/*");
+        mock.plan([
+            login("acme", "Organization"),
+            Reply::ok(json!([repo("acme", "repo", Some(PUSH1), false)])),
+            graph(&json!([node(SHA1)])),
+            Reply::status(status),
+            Reply::status(204),
+        ]);
+        collector.cycle().await;
+        let cycle = mock.take(&[
+            "/users/acme",
+            "/orgs/acme/repos",
+            "/graphql",
+            PROPERTIES,
+            LEDGER,
+        ]);
+        let payload = &cycle[4].body;
+        assert_eq!(payload["properties_unknown"], true);
+        assert!(access_entry(payload, "repo").get("properties").is_none());
+        assert_heads(payload, &[("repo", SHA1)]);
+    }
+}
+
+// @verifies REQ-0009
+#[tokio::test]
+async fn personal_accounts_have_no_properties() {
+    let mock = Mock::start().await;
+    mock.script_properties();
+    let mut collector = mock.collector("acme/*");
+    mock.plan([
+        login("acme", "User"),
+        Reply::ok(json!({"login": "acme", "id": 42})),
+        Reply::ok(json!([repo("acme", "repo", Some(PUSH1), false)])),
+        graph(&json!([node(SHA1)])),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let cycle = mock.take(&["/users/acme", "/user", "/user/repos", "/graphql", LEDGER]);
+    let payload = &cycle[4].body;
+    assert!(payload.get("properties_unknown").is_none());
+    assert!(access_entry(payload, "repo").get("properties").is_none());
 }

@@ -1,0 +1,20 @@
+id: REQ-0009
+name: Collect organization custom properties
+area: collection
+description: >-
+  For each owner/* scope of a GitHub organization, the collector must read the
+  custom property values of all its repositories on first sighting and again
+  after each GITHUB_COLLECTOR_ACCESS_INTERVAL_SECONDS. It reads every page of
+  the organization's property values endpoint using conditional requests and
+  caching pages and ETags in memory. The credential needs the organization
+  Custom properties read permission for fine-grained tokens and GitHub Apps,
+  or organization membership for classic tokens. The collector reports the
+  values of each inventory entry under ledger:CON-0023 as text or list, leaves
+  out null values and reports an empty mapping for a repository without
+  values. When the properties cannot be read, including GitHub responses of
+  403 or 404, it reports them as unknown for the scope and the rest of the
+  scope still syncs. A personal account has no custom properties and reports
+  nothing.
+rationale: Organization custom properties select repositories into policy classes in the ledger.
+decisions:
+  - why:DEC-0045

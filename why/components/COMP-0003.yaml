@@ -4,7 +4,7 @@ purpose: Runs the collector service, from startup to shutdown, and delivers comp
 scope:
   - Starts the collector from the environment and exits unsuccessfully when startup fails.
   - Runs independent collection cycles per interval until SIGTERM or Ctrl+C, then exits successfully.
-  - Schedules repository access and owner administrator reads and keeps the results in memory.
+  - Schedules repository access, owner administrator and organization property reads and keeps the results in memory.
   - Builds one platform sync per successfully read scope and sends it to the ledger.
   - Omits a failed scope from the cycle and retries a delivery with its original times.
   - Logs start, stop, failures and every delivery as structured lines and sends a request ID with each delivery.
@@ -32,3 +32,4 @@ requirements:
   - REQ-0006
   - REQ-0007
   - REQ-0008
+  - REQ-0009

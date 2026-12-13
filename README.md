@@ -15,3 +15,10 @@ permission **Members: read** for fine-grained personal access tokens and GitHub
 Apps, or the `read:org` scope for classic personal access tokens. Use a
 credential that can read concealed as well as public organization members.
 [GitHub organization members](https://docs.github.com/en/rest/orgs/members#list-organization-members)
+
+Collecting custom properties for an organization `owner/*` scope requires the
+organization permission **Custom properties: read** for fine-grained personal
+access tokens and GitHub Apps, or organization membership for classic personal
+access tokens. Without it the properties are reported as unknown and the rest
+of the sync proceeds. Personal accounts have no custom properties.
+[GitHub custom property values](https://docs.github.com/en/rest/orgs/custom-properties#list-custom-property-values-for-organization-repositories)

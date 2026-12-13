@@ -18,6 +18,9 @@ use crate::config::valid_name;
 
 const PAGE_SIZE: usize = 100;
 const MAX_OWNER_ADMINISTRATORS: usize = 10_000;
+const MAX_PROPERTIES: usize = 100;
+const MAX_PROPERTY_TEXTS: usize = 200;
+const MAX_PROPERTY_TEXT_LENGTH: usize = 75;
 const HEAD_BATCH_SIZE: usize = 100;
 const HEAD_QUERY: &str = r"
     query DefaultBranchHeads($ids: [ID!]!) {
@@ -69,6 +72,29 @@ struct Member {
     id: u64,
 }
 
+#[derive(Clone, Deserialize)]
+struct RepositoryProperties {
+    repository_full_name: String,
+    properties: Vec<PropertyValue>,
+}
+
+#[derive(Clone, Deserialize)]
+struct PropertyValue {
+    property_name: String,
+    value: Option<PropertyText>,
+}
+
+/// A custom property value as GitHub states it and the ledger accepts it.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+pub(crate) enum PropertyText {
+    One(String),
+    Many(Vec<String>),
+}
+
+/// The property values of every repository of an organization, by lowercase repository name.
+pub(crate) type OwnerProperties = BTreeMap<String, BTreeMap<String, PropertyText>>;
+
 #[derive(Clone)]
 struct Page<T> {
     etag: Option<HeaderValue>,
@@ -81,6 +107,7 @@ pub(crate) struct GitHub {
     inventory_source: Option<InventorySource>,
     pages: HashMap<Url, Page<Repository>>,
     administrator_pages: HashMap<Url, Page<Member>>,
+    property_pages: HashMap<Url, Page<RepositoryProperties>>,
     limits: Limits,
 }
 
@@ -311,6 +338,54 @@ impl GitHub {
         Ok(users)
     }
 
+    /// Read the custom property values of an organization. A personal account has none.
+    pub async fn owner_properties(
+        &mut self,
+        client: &Client,
+        api: &Url,
+        owner: &str,
+        token: &HeaderValue,
+    ) -> ReadResult<Option<OwnerProperties>> {
+        let account = &self
+            .inventory_source
+            .as_ref()
+            .ok_or("GitHub owner has not been identified")?
+            .account;
+        if account.kind == "User" {
+            return Ok(None);
+        }
+
+        let mut first = endpoint(api, &format!("orgs/{owner}/properties/values"))?;
+        first
+            .query_pairs_mut()
+            .append_pair("per_page", &PAGE_SIZE.to_string());
+        let fetched = read_pages(
+            &mut self.limits,
+            client,
+            api,
+            token,
+            &first,
+            &self.property_pages,
+            "invalid GitHub property page",
+        )
+        .await?;
+        let mut repositories = OwnerProperties::new();
+        for entry in fetched.iter().flat_map(|(_, page)| &page.items) {
+            let name = entry
+                .repository_full_name
+                .split_once('/')
+                .filter(|(login, name)| login.eq_ignore_ascii_case(owner) && valid_name(name))
+                .map(|(_, name)| name.to_ascii_lowercase())
+                .ok_or("GitHub returned invalid property repositories")?;
+            let values = repository_properties(&entry.properties)?;
+            if repositories.insert(name, values).is_some() {
+                return Err("GitHub returned duplicate property repositories");
+            }
+        }
+        self.property_pages = fetched.into_iter().collect();
+        Ok(Some(repositories))
+    }
+
     async fn inventory_source(
         &mut self,
         client: &Client,
@@ -513,6 +588,43 @@ async fn read_pages<T: Clone + DeserializeOwned>(
         page_number += 1;
     }
     Ok(pages)
+}
+
+fn repository_properties(
+    properties: &[PropertyValue],
+) -> ReadResult<BTreeMap<String, PropertyText>> {
+    let mut values = BTreeMap::new();
+    for property in properties {
+        let Some(value) = &property.value else {
+            continue;
+        };
+        let texts = match value {
+            PropertyText::One(text) => std::slice::from_ref(text),
+            PropertyText::Many(texts) => texts.as_slice(),
+        };
+        if texts.is_empty() {
+            continue;
+        }
+        let distinct: HashSet<_> = texts.iter().collect();
+        if !valid_property_text(&property.property_name)
+            || !texts.iter().all(|text| valid_property_text(text))
+            || texts.len() > MAX_PROPERTY_TEXTS
+            || distinct.len() != texts.len()
+            || values
+                .insert(property.property_name.clone(), value.clone())
+                .is_some()
+        {
+            return Err("GitHub returned invalid property values");
+        }
+    }
+    if values.len() > MAX_PROPERTIES {
+        return Err("GitHub returned too many repository properties");
+    }
+    Ok(values)
+}
+
+fn valid_property_text(text: &str) -> bool {
+    (1..=MAX_PROPERTY_TEXT_LENGTH).contains(&text.chars().count())
 }
 
 fn valid_user_id(id: u64) -> bool {

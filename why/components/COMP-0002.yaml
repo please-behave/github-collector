@@ -5,6 +5,7 @@ scope:
   - Lists every repository page of an owner with conditional REST requests and in-memory caches.
   - Reads repository collaborators with conditional requests and in-memory caches, all collaborators of every repository, whether public, private or internal.
   - Reads GitHub organization owners with conditional requests and resolves personal owners to their account IDs.
+  - Reads organization custom property values with conditional requests and skips personal accounts.
   - Reads default-branch heads of changed repositories in batched GraphQL requests.
   - Honors primary reset times, secondary retry hints and rate-limit errors in GraphQL responses.
 out_of_scope:
@@ -24,3 +25,4 @@ requirements:
   - REQ-0005
   - REQ-0006
   - REQ-0008
+  - REQ-0009

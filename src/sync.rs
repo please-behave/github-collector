@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, StatusCode, header::HeaderValue};
 use serde::{Serialize, Serializer};
 use tracing::Instrument;
 use url::Url;
@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::{
     config::{Config, Owner},
-    github::{Access, AccessUser, GitHub, Repository},
+    github::{Access, AccessUser, GitHub, OwnerProperties, PropertyText, Repository},
 };
 
 const GITHUB_API: &str = "https://api.github.com/";
@@ -93,6 +93,7 @@ struct OwnerState {
     heads: BTreeMap<String, CachedHead>,
     access: BTreeMap<String, CachedAccess>,
     administrators: Option<CachedOwnerAdministrators>,
+    properties: Option<CachedProperties>,
     scopes: BTreeMap<String, ScopeState>,
 }
 
@@ -120,6 +121,13 @@ struct CachedOwnerAdministrators {
     report: OwnerAdministrators,
 }
 
+struct CachedProperties {
+    due: Instant,
+    read_at: DateTime<Utc>,
+    /// Unknown when the read failed.
+    values: Option<OwnerProperties>,
+}
+
 impl CachedAccess {
     fn is_current(&self, repo: &Repository) -> bool {
         !repo.archived && self.node_id == repo.node_id
@@ -131,6 +139,7 @@ struct ScopeState {
     reported: BTreeMap<String, HeadIdentity>,
     reported_access: BTreeMap<String, DateTime<Utc>>,
     reported_administrators: Option<DateTime<Utc>>,
+    reported_properties: Option<DateTime<Utc>>,
     pending: Option<Delivery>,
 }
 
@@ -167,65 +176,15 @@ impl OwnerState {
             repositories.retain(|name, _| config.scopes.contains(name));
         }
 
-        self.heads
-            .retain(|name, _| repositories.get(name).is_some_and(|repo| !repo.archived));
-        let candidates: Vec<_> = repositories
-            .iter()
-            .filter(|(name, repo)| {
-                !repo.archived
-                    && !self
-                        .heads
-                        .get(*name)
-                        .is_some_and(|head| head.is_current(repo))
-            })
-            .collect();
-        let observations = self
-            .github
-            .heads(client, api, &config.token, &candidates)
+        let failures = self
+            .read_heads(client, api, &config.token, &repositories)
             .await;
-        let mut failures = BTreeMap::new();
-        for (name, result) in observations {
-            let commit = match result {
-                Ok(commit) => commit,
-                Err(error) => {
-                    failures.insert(name, error);
-                    continue;
-                }
-            };
-            let repo = &repositories[&name];
-            let head = commit.map(|commit| {
-                let sha = commit.oid.to_ascii_lowercase();
-                if let Some(previous) = self
-                    .heads
-                    .get(&name)
-                    .filter(|previous| previous.node_id == repo.node_id)
-                    .and_then(|previous| previous.head.as_ref())
-                    .filter(|head| head.branch == repo.default_branch && head.commit_sha == sha)
-                {
-                    return previous.clone();
-                }
-                Head {
-                    name: repo.name.clone(),
-                    branch: repo.default_branch.clone(),
-                    commit_sha: sha,
-                    committed_at: commit.committed_at,
-                    observed_at: Utc::now(),
-                }
-            });
-            self.heads.insert(
-                name,
-                CachedHead {
-                    node_id: repo.node_id.clone(),
-                    pushed_at: repo.pushed_at,
-                    head,
-                },
-            );
-        }
-
         self.read_access(client, api, access_interval, owner, config, &repositories)
             .await;
         if config.scopes.contains("*") {
             self.read_owner_administrators(client, api, access_interval, owner, config)
+                .await;
+            self.read_properties(client, api, access_interval, owner, config)
                 .await;
         }
 
@@ -284,7 +243,15 @@ impl OwnerState {
                     }
                 }
             }
-            let inventory = Self::inventory(&self.access, &entries, &mut reported_access);
+            let properties = self.properties.as_ref().filter(|cached| {
+                selector == "*" && state.reported_properties != Some(cached.read_at)
+            });
+            let inventory = Self::inventory(
+                &self.access,
+                &entries,
+                &mut reported_access,
+                properties.and_then(|cached| cached.values.as_ref()),
+            );
             let snapshot = Snapshot {
                 sender: "github-collector",
                 platform: "github",
@@ -301,6 +268,10 @@ impl OwnerState {
                             && state.reported_administrators != Some(cached.report.read_at)
                     })
                     .map(|cached| cached.report.clone()),
+                properties_unknown: properties
+                    .filter(|cached| cached.values.is_none())
+                    .map(|_| true),
+                properties_read_at: properties.map(|cached| cached.read_at),
             };
             let delivery = Delivery {
                 snapshot,
@@ -313,6 +284,67 @@ impl OwnerState {
 }
 
 impl OwnerState {
+    async fn read_heads(
+        &mut self,
+        client: &Client,
+        api: &Url,
+        token: &HeaderValue,
+        repositories: &BTreeMap<String, Repository>,
+    ) -> BTreeMap<String, &'static str> {
+        self.heads
+            .retain(|name, _| repositories.get(name).is_some_and(|repo| !repo.archived));
+        let candidates: Vec<_> = repositories
+            .iter()
+            .filter(|(name, repo)| {
+                !repo.archived
+                    && !self
+                        .heads
+                        .get(*name)
+                        .is_some_and(|head| head.is_current(repo))
+            })
+            .collect();
+        let observations = self.github.heads(client, api, token, &candidates).await;
+        let mut failures = BTreeMap::new();
+        for (name, result) in observations {
+            let commit = match result {
+                Ok(commit) => commit,
+                Err(error) => {
+                    failures.insert(name, error);
+                    continue;
+                }
+            };
+            let repo = &repositories[&name];
+            let head = commit.map(|commit| {
+                let sha = commit.oid.to_ascii_lowercase();
+                if let Some(previous) = self
+                    .heads
+                    .get(&name)
+                    .filter(|previous| previous.node_id == repo.node_id)
+                    .and_then(|previous| previous.head.as_ref())
+                    .filter(|head| head.branch == repo.default_branch && head.commit_sha == sha)
+                {
+                    return previous.clone();
+                }
+                Head {
+                    name: repo.name.clone(),
+                    branch: repo.default_branch.clone(),
+                    commit_sha: sha,
+                    committed_at: commit.committed_at,
+                    observed_at: Utc::now(),
+                }
+            });
+            self.heads.insert(
+                name,
+                CachedHead {
+                    node_id: repo.node_id.clone(),
+                    pushed_at: repo.pushed_at,
+                    head,
+                },
+            );
+        }
+        failures
+    }
+
     async fn read_owner_administrators(
         &mut self,
         client: &Client,
@@ -348,10 +380,45 @@ impl OwnerState {
         });
     }
 
+    async fn read_properties(
+        &mut self,
+        client: &Client,
+        api: &Url,
+        interval: Duration,
+        owner: &str,
+        config: &Owner,
+    ) {
+        if self
+            .properties
+            .as_ref()
+            .is_some_and(|cached| cached.due > Instant::now())
+        {
+            return;
+        }
+        let values = match self
+            .github
+            .owner_properties(client, api, owner, &config.token)
+            .await
+        {
+            Ok(None) => return,
+            Ok(Some(values)) => Some(values),
+            Err(error) => {
+                tracing::warn!(owner, error, "github property read failed");
+                None
+            }
+        };
+        self.properties = Some(CachedProperties {
+            due: Instant::now() + interval,
+            read_at: Utc::now(),
+            values,
+        });
+    }
+
     fn inventory(
         access: &BTreeMap<String, CachedAccess>,
         entries: &[(&String, &Repository)],
         reported_access: &mut BTreeMap<String, DateTime<Utc>>,
+        properties: Option<&OwnerProperties>,
     ) -> Vec<InventoryEntry> {
         entries
             .iter()
@@ -363,6 +430,8 @@ impl OwnerState {
                     reported_access.insert((*name).clone(), cached.read_at);
                     entry.access = Some(AccessReport::from(cached));
                 }
+                entry.properties =
+                    properties.map(|values| values.get(*name).cloned().unwrap_or_default());
                 entry
             })
             .collect()
@@ -471,6 +540,9 @@ impl ScopeState {
             if let Some(report) = delivery.snapshot.owner_administrators {
                 self.reported_administrators = Some(report.read_at);
             }
+            if let Some(read_at) = delivery.snapshot.properties_read_at {
+                self.reported_properties = Some(read_at);
+            }
             return true;
         }
         if matches!(
@@ -528,6 +600,10 @@ struct Snapshot {
     heads: Vec<Head>,
     #[serde(skip_serializing_if = "Option::is_none")]
     owner_administrators: Option<OwnerAdministrators>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    properties_unknown: Option<bool>,
+    #[serde(skip)]
+    properties_read_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -555,6 +631,8 @@ struct InventoryEntry {
     last_activity_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     access: Option<AccessReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    properties: Option<BTreeMap<String, PropertyText>>,
 }
 
 #[derive(Serialize)]
@@ -587,6 +665,7 @@ impl From<&Repository> for InventoryEntry {
                 .pushed_at
                 .map(|time| time.to_rfc3339_opts(SecondsFormat::Micros, true)),
             access: None,
+            properties: None,
         }
     }
 }
