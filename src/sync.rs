@@ -92,6 +92,7 @@ struct OwnerState {
     github: GitHub,
     heads: BTreeMap<String, CachedHead>,
     access: BTreeMap<String, CachedAccess>,
+    ownership: BTreeMap<String, CachedOwnership>,
     administrators: Option<CachedOwnerAdministrators>,
     properties: Option<CachedProperties>,
     scopes: BTreeMap<String, ScopeState>,
@@ -114,6 +115,13 @@ struct CachedAccess {
     read_at: DateTime<Utc>,
     due: Instant,
     access: Access,
+}
+
+struct CachedOwnership {
+    node_id: String,
+    due: Instant,
+    /// The CODEOWNERS path, or none when the repository has no such file.
+    path: Option<&'static str>,
 }
 
 struct CachedOwnerAdministrators {
@@ -180,6 +188,8 @@ impl OwnerState {
             .read_heads(client, api, &config.token, &repositories)
             .await;
         self.read_access(client, api, access_interval, owner, config, &repositories)
+            .await;
+        self.read_ownership(client, api, access_interval, owner, config, &repositories)
             .await;
         if config.scopes.contains("*") {
             self.read_owner_administrators(client, api, access_interval, owner, config)
@@ -248,6 +258,7 @@ impl OwnerState {
             });
             let inventory = Self::inventory(
                 &self.access,
+                &self.ownership,
                 &entries,
                 &mut reported_access,
                 properties.and_then(|cached| cached.values.as_ref()),
@@ -416,6 +427,7 @@ impl OwnerState {
 
     fn inventory(
         access: &BTreeMap<String, CachedAccess>,
+        ownership: &BTreeMap<String, CachedOwnership>,
         entries: &[(&String, &Repository)],
         reported_access: &mut BTreeMap<String, DateTime<Utc>>,
         properties: Option<&OwnerProperties>,
@@ -430,6 +442,9 @@ impl OwnerState {
                     reported_access.insert((*name).clone(), cached.read_at);
                     entry.access = Some(AccessReport::from(cached));
                 }
+                entry.ownership_file = ownership
+                    .get(*name)
+                    .map(|cached| OwnershipFile(cached.path));
                 entry.properties =
                     properties.map(|values| values.get(*name).cloned().unwrap_or_default());
                 entry
@@ -488,6 +503,70 @@ impl OwnerState {
                 first_repository = %format_args!("{owner}/{name}"),
                 error,
                 "github access read failed"
+            );
+        }
+    }
+}
+
+impl OwnerState {
+    async fn read_ownership(
+        &mut self,
+        client: &Client,
+        api: &Url,
+        interval: Duration,
+        owner: &str,
+        config: &Owner,
+        repositories: &BTreeMap<String, Repository>,
+    ) {
+        self.ownership.retain(|name, cached| {
+            repositories
+                .get(name)
+                .is_some_and(|repo| !repo.archived && cached.node_id == repo.node_id)
+        });
+        let now = Instant::now();
+        let due: Vec<_> = repositories
+            .iter()
+            .filter(|(name, repo)| {
+                !repo.archived
+                    && self
+                        .ownership
+                        .get(*name)
+                        .is_none_or(|cached| cached.due <= now)
+            })
+            .collect();
+        let mut failures = 0_usize;
+        let mut first_error = None;
+        for (name, result) in self
+            .github
+            .ownership_files(client, api, &config.token, &due)
+            .await
+        {
+            let repo = &repositories[&name];
+            match result {
+                Ok(path) => {
+                    self.ownership.insert(
+                        name,
+                        CachedOwnership {
+                            node_id: repo.node_id.clone(),
+                            due: Instant::now() + interval + spread(&repo.node_id, interval),
+                            path,
+                        },
+                    );
+                }
+                Err(error) => {
+                    self.ownership.remove(&name);
+                    failures += 1;
+                    first_error.get_or_insert((name, error));
+                }
+            }
+        }
+        if let Some((name, error)) = first_error {
+            tracing::warn!(
+                owner,
+                failures,
+                first_repository = %format_args!("{owner}/{name}"),
+                error,
+                "github ownership read failed"
             );
         }
     }
@@ -632,8 +711,15 @@ struct InventoryEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     access: Option<AccessReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    ownership_file: Option<OwnershipFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     properties: Option<BTreeMap<String, PropertyText>>,
 }
+
+/// The path, or null when the repository has no CODEOWNERS file.
+#[derive(Serialize)]
+#[serde(transparent)]
+struct OwnershipFile(Option<&'static str>);
 
 #[derive(Serialize)]
 struct AccessReport {
@@ -665,6 +751,7 @@ impl From<&Repository> for InventoryEntry {
                 .pushed_at
                 .map(|time| time.to_rfc3339_opts(SecondsFormat::Micros, true)),
             access: None,
+            ownership_file: None,
             properties: None,
         }
     }

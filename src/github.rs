@@ -35,6 +35,19 @@ const HEAD_QUERY: &str = r"
     }
 ";
 
+const OWNERSHIP_FILES: [&str; 3] = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
+const OWNERSHIP_QUERY: &str = r#"
+    query OwnershipFiles($ids: [ID!]!) {
+      nodes(ids: $ids) {
+        ... on Repository {
+          first: object(expression: "HEAD:.github/CODEOWNERS") { ... on Blob { id } }
+          second: object(expression: "HEAD:CODEOWNERS") { ... on Blob { id } }
+          third: object(expression: "HEAD:docs/CODEOWNERS") { ... on Blob { id } }
+        }
+      }
+    }
+"#;
+
 #[derive(Clone, Deserialize)]
 pub(crate) struct Repository {
     pub node_id: String,
@@ -162,6 +175,23 @@ struct Node {
         deserialize_with = "Deserialize::deserialize"
     )]
     branch: Option<Branch>,
+}
+
+#[derive(Deserialize)]
+struct OwnershipNode {
+    // Every key must be present. A null object means the path does not exist.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    first: Option<Blob>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    second: Option<Blob>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    third: Option<Blob>,
+}
+
+/// A path that is not a file answers with an empty object.
+#[derive(Deserialize)]
+struct Blob {
+    id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -461,17 +491,69 @@ impl GitHub {
         heads
     }
 
-    async fn head_batch(
+    /// Find the first CODEOWNERS file of each repository by asking only for object IDs.
+    pub async fn ownership_files(
+        &mut self,
+        client: &Client,
+        api: &Url,
+        token: &HeaderValue,
+        repositories: &[(&String, &Repository)],
+    ) -> BTreeMap<String, ReadResult<Option<&'static str>>> {
+        let mut files = BTreeMap::new();
+        for batch in repositories.chunks(HEAD_BATCH_SIZE) {
+            let results = self.ownership_batch(client, api, token, batch).await;
+            for (index, (name, _)) in batch.iter().enumerate() {
+                let result = match &results {
+                    Ok(results) => results[index],
+                    Err(error) => Err(*error),
+                };
+                files.insert((*name).clone(), result);
+            }
+        }
+        files
+    }
+
+    async fn ownership_batch(
         &mut self,
         client: &Client,
         api: &Url,
         token: &HeaderValue,
         batch: &[(&String, &Repository)],
-    ) -> ReadResult<Vec<ReadResult<Option<Commit>>>> {
+    ) -> ReadResult<Vec<ReadResult<Option<&'static str>>>> {
+        let (nodes, failed) = self
+            .graphql_nodes(client, api, token, OWNERSHIP_QUERY, batch)
+            .await?;
+        Ok(nodes
+            .into_iter()
+            .enumerate()
+            .map(|(index, node)| {
+                if failed.contains(&index) {
+                    return Err("GitHub GraphQL ownership read failed");
+                }
+                let node: OwnershipNode =
+                    serde_json::from_value(node.ok_or("GitHub omitted a repository node")?)
+                        .map_err(|_| "invalid GitHub ownership response")?;
+                Ok(OWNERSHIP_FILES
+                    .into_iter()
+                    .zip([node.first, node.second, node.third])
+                    .find_map(|(path, object)| object.and_then(|blob| blob.id).map(|_| path)))
+            })
+            .collect())
+    }
+
+    /// Run a node query for a batch and return its nodes and the indexes GitHub reports as failed.
+    async fn graphql_nodes(
+        &mut self,
+        client: &Client,
+        api: &Url,
+        token: &HeaderValue,
+        query: &str,
+        batch: &[(&String, &Repository)],
+    ) -> ReadResult<(Vec<Option<Value>>, HashSet<usize>)> {
         let ids: Vec<_> = batch.iter().map(|(_, repo)| &repo.node_id).collect();
         let request = client
             .post(endpoint(api, "graphql")?)
-            .json(&json!({ "query": HEAD_QUERY, "variables": { "ids": ids } }));
+            .json(&json!({ "query": query, "variables": { "ids": ids } }));
         let response = self.limits.send(request, token, Api::GraphQl).await?;
         let retry_after = retry_deadline(response.headers(), SystemTime::now());
         let graph: GraphQl = response
@@ -509,7 +591,20 @@ impl GitHub {
             .data
             .and_then(|data| data.nodes)
             .filter(|nodes| nodes.len() == batch.len())
-            .ok_or("GitHub did not return the requested head batch")?;
+            .ok_or("GitHub did not return the requested batch")?;
+        Ok((nodes, failed))
+    }
+
+    async fn head_batch(
+        &mut self,
+        client: &Client,
+        api: &Url,
+        token: &HeaderValue,
+        batch: &[(&String, &Repository)],
+    ) -> ReadResult<Vec<ReadResult<Option<Commit>>>> {
+        let (nodes, failed) = self
+            .graphql_nodes(client, api, token, HEAD_QUERY, batch)
+            .await?;
         Ok(nodes
             .into_iter()
             .zip(batch)

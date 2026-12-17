@@ -1,7 +1,7 @@
 mod support;
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     env::VarError,
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
@@ -42,10 +42,9 @@ type Shared = Arc<Mutex<Script>>;
 struct Script {
     replies: VecDeque<Reply>,
     received: Vec<Received>,
-    // Without it a collaborators request gets a 404 and stays out of the record.
-    scripted_access: bool,
-    scripted_administrators: bool,
-    scripted_properties: bool,
+    // Without its entry a request to collaborators, members, property values or ownership gets a
+    // 404 and stays out of the record.
+    scripted: HashSet<&'static str>,
 }
 
 struct Received {
@@ -73,15 +72,19 @@ impl Mock {
     }
 
     fn script_access(&self) {
-        self.state.lock().unwrap().scripted_access = true;
+        self.state.lock().unwrap().scripted.insert("access");
     }
 
     fn script_administrators(&self) {
-        self.state.lock().unwrap().scripted_administrators = true;
+        self.state.lock().unwrap().scripted.insert("administrators");
     }
 
     fn script_properties(&self) {
-        self.state.lock().unwrap().scripted_properties = true;
+        self.state.lock().unwrap().scripted.insert("properties");
+    }
+
+    fn script_ownership(&self) {
+        self.state.lock().unwrap().scripted.insert("ownership");
     }
 
     fn plan(&self, replies: impl IntoIterator<Item = Reply>) {
@@ -162,13 +165,20 @@ async fn receive(State(state): State<Shared>, request: Request) -> Response {
         serde_json::from_slice(&bytes).unwrap()
     };
     let mut script = state.lock().unwrap();
-    if !script.scripted_access && parts.uri.path().ends_with("/collaborators") {
+    if !script.scripted.contains("access") && parts.uri.path().ends_with("/collaborators") {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !script.scripted_administrators && parts.uri.path().ends_with("/members") {
+    if !script.scripted.contains("administrators") && parts.uri.path().ends_with("/members") {
         return StatusCode::NOT_FOUND.into_response();
     }
-    if !script.scripted_properties && parts.uri.path().ends_with("/properties/values") {
+    if !script.scripted.contains("properties") && parts.uri.path().ends_with("/properties/values") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if !script.scripted.contains("ownership")
+        && body["query"]
+            .as_str()
+            .is_some_and(|query| query.contains("OwnershipFiles"))
+    {
         return StatusCode::NOT_FOUND.into_response();
     }
     script.received.push(Received {
@@ -1260,4 +1270,188 @@ async fn personal_accounts_have_no_properties() {
     let payload = &cycle[4].body;
     assert!(payload.get("properties_unknown").is_none());
     assert!(access_entry(payload, "repo").get("properties").is_none());
+}
+
+fn blob(id: &str) -> Value {
+    json!({"id": id})
+}
+
+fn ownership_node(first: &Value, second: &Value, third: &Value) -> Value {
+    json!({"first": first, "second": second, "third": third})
+}
+
+fn ownership_file(payload: &Value, name: &str) -> Value {
+    access_entry(payload, name)["ownership_file"].clone()
+}
+
+// @verifies REQ-0010
+#[tokio::test]
+async fn the_first_existing_codeowners_location_is_reported_or_null_without_requesting_content() {
+    let mock = Mock::start().await;
+    mock.script_ownership();
+    let mut collector = mock.collector("acme/*");
+    let names = ["all", "docs", "empty", "folder", "github", "none", "root"];
+    let repositories: Vec<_> = names
+        .iter()
+        .map(|name| repo("acme", name, Some(PUSH1), false))
+        .collect();
+    let nothing = Value::Null;
+    mock.plan([
+        login("acme", "Organization"),
+        Reply::ok(json!(repositories)),
+        graph(&json!(vec![node(SHA1); 7])),
+        graph(&json!([
+            ownership_node(&nothing, &blob("b"), &blob("c")),
+            ownership_node(&nothing, &nothing, &blob("c")),
+            ownership_node(&nothing, &nothing, &nothing),
+            ownership_node(&json!({}), &nothing, &nothing),
+            ownership_node(&blob("a"), &nothing, &nothing),
+            ownership_node(&nothing, &nothing, &nothing),
+            ownership_node(&nothing, &blob("b"), &nothing),
+        ])),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let cycle = mock.take(&[
+        "/users/acme",
+        "/orgs/acme/repos",
+        "/graphql",
+        "/graphql",
+        LEDGER,
+    ]);
+
+    let read = &cycle[3];
+    let ids: Vec<_> = names.iter().map(|name| format!("id-{name}")).collect();
+    assert_eq!(read.body["variables"]["ids"], json!(ids));
+    let query = read.body["query"].as_str().unwrap();
+    for path in [
+        "HEAD:.github/CODEOWNERS",
+        "HEAD:CODEOWNERS",
+        "HEAD:docs/CODEOWNERS",
+    ] {
+        assert!(query.contains(path));
+    }
+    assert_eq!(query.matches("object(").count(), 3);
+    assert_eq!(query.matches("{ id }").count(), 3);
+    assert!(!query.contains("text") && !query.contains("byteSize"));
+
+    let payload = &cycle[4].body;
+    assert_eq!(ownership_file(payload, "github"), ".github/CODEOWNERS");
+    assert_eq!(ownership_file(payload, "root"), "CODEOWNERS");
+    assert_eq!(ownership_file(payload, "docs"), "docs/CODEOWNERS");
+    assert_eq!(ownership_file(payload, "all"), "CODEOWNERS");
+    for name in ["none", "empty", "folder"] {
+        assert!(access_entry(payload, name)["ownership_file"].is_null());
+        assert!(access_entry(payload, name).get("ownership_file").is_some());
+    }
+}
+
+// @verifies REQ-0010
+#[tokio::test]
+async fn a_failed_ownership_read_leaves_the_field_out_and_the_scope_succeeds() {
+    let mock = Mock::start().await;
+    mock.script_ownership();
+    let mut collector = mock.collector("acme/*");
+    let list = || {
+        Reply::ok(json!([
+            repo("acme", "one", Some(PUSH1), false),
+            repo("acme", "two", Some(PUSH1), false),
+        ]))
+        .header("etag", "\"repos\"")
+    };
+    let nothing = Value::Null;
+    mock.plan([
+        login("acme", "Organization"),
+        list(),
+        graph(&json!([node(SHA1), node(SHA1)])),
+        Reply::status(502),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let failed = mock.take(&[
+        "/users/acme",
+        "/orgs/acme/repos",
+        "/graphql",
+        "/graphql",
+        LEDGER,
+    ]);
+    for name in ["one", "two"] {
+        assert!(
+            access_entry(&failed[4].body, name)
+                .get("ownership_file")
+                .is_none()
+        );
+    }
+    assert_heads(&failed[4].body, &[("one", SHA1), ("two", SHA1)]);
+
+    mock.plan([
+        Reply::status(304),
+        Reply::ok(json!({
+            "data": {"nodes": [null, ownership_node(&blob("a"), &nothing, &nothing)]},
+            "errors": [{"message": TOKEN, "path": ["nodes", 0]}],
+        })),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let partial = mock.take(&["/orgs/acme/repos", "/graphql", LEDGER]);
+    assert!(
+        access_entry(&partial[2].body, "one")
+            .get("ownership_file")
+            .is_none()
+    );
+    assert_eq!(
+        ownership_file(&partial[2].body, "two"),
+        ".github/CODEOWNERS"
+    );
+}
+
+// @verifies REQ-0010
+#[tokio::test]
+async fn ownership_is_reread_once_per_interval_and_after_unarchiving() {
+    let mock = Mock::start().await;
+    mock.script_ownership();
+    let mut collector = mock.collector_with("acme/*", &FAST);
+    let list = |archived| Reply::ok(json!([repo("acme", "one", Some(PUSH1), archived)]));
+    let nothing = Value::Null;
+    let found = || graph(&json!([ownership_node(&nothing, &blob("b"), &nothing)]));
+    mock.plan([
+        login("acme", "Organization"),
+        list(false),
+        graph(&json!([node(SHA1)])),
+        found(),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let first = mock.take(&[
+        "/users/acme",
+        "/orgs/acme/repos",
+        "/graphql",
+        "/graphql",
+        LEDGER,
+    ]);
+    assert_eq!(ownership_file(&first[4].body, "one"), "CODEOWNERS");
+
+    mock.plan([list(false), Reply::status(204)]);
+    collector.cycle().await;
+    mock.take(&["/orgs/acme/repos", LEDGER]);
+
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    mock.plan([list(false), found(), Reply::status(204)]);
+    collector.cycle().await;
+    let due = mock.take(&["/orgs/acme/repos", "/graphql", LEDGER]);
+    assert_eq!(ownership_file(&due[2].body, "one"), "CODEOWNERS");
+
+    mock.plan([list(true), Reply::status(204)]);
+    collector.cycle().await;
+    mock.take(&["/orgs/acme/repos", LEDGER]);
+
+    mock.plan([
+        list(false),
+        graph(&json!([node(SHA1)])),
+        found(),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let unarchived = mock.take(&["/orgs/acme/repos", "/graphql", "/graphql", LEDGER]);
+    assert_eq!(ownership_file(&unarchived[3].body, "one"), "CODEOWNERS");
 }

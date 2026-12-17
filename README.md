@@ -22,3 +22,10 @@ access tokens and GitHub Apps, or organization membership for classic personal
 access tokens. Without it the properties are reported as unknown and the rest
 of the sync proceeds. Personal accounts have no custom properties.
 [GitHub custom property values](https://docs.github.com/en/rest/orgs/custom-properties#list-custom-property-values-for-organization-repositories)
+
+The collector reports the path of each repository's CODEOWNERS file, the first
+of `.github/CODEOWNERS`, `CODEOWNERS` and `docs/CODEOWNERS` on the default
+branch, or `null` when none exists. It looks up the three paths through the
+GraphQL API and asks only for object IDs, never for file contents. The
+credential needs no permission beyond the repository contents read that the
+head observations already use.

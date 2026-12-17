@@ -7,6 +7,7 @@ scope:
   - Reads GitHub organization owners with conditional requests and resolves personal owners to their account IDs.
   - Reads organization custom property values with conditional requests and skips personal accounts.
   - Reads default-branch heads of changed repositories in batched GraphQL requests.
+  - Looks up the CODEOWNERS file of each repository in batched GraphQL requests that ask only for object IDs.
   - Honors primary reset times, secondary retry hints and rate-limit errors in GraphQL responses.
 out_of_scope:
   - description: Validating the credentials and owner names it receives.
@@ -26,3 +27,4 @@ requirements:
   - REQ-0006
   - REQ-0008
   - REQ-0009
+  - REQ-0010

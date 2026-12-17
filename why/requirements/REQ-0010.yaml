@@ -1,0 +1,17 @@
+id: REQ-0010
+name: Collect the CODEOWNERS file of each repository
+area: collection
+description: >-
+  The collector must find the first existing of .github/CODEOWNERS, CODEOWNERS
+  and docs/CODEOWNERS on the default branch of each active repository in scope.
+  It looks the paths up in batched GraphQL requests, one aliased object lookup
+  per candidate asking only for the object ID, and never requests file
+  contents. It reads a repository on first sighting and after unarchiving, and
+  otherwise at most once per GITHUB_COLLECTOR_ACCESS_INTERVAL_SECONDS,
+  offsetting the next read per repository so that repositories do not expire
+  together. The sync carries ownership_file on the inventory entry under
+  ledger:CON-0023: the path, or null when none of the three exists or the
+  repository has no default branch commit. A failed read leaves the field out,
+  names the affected owner without exposing credentials and does not fail the
+  scope.
+rationale: The cockpit links a repository's CODEOWNERS file without parsing it, and the ledger stores only its presence and path.
