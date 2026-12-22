@@ -18,4 +18,4 @@ description: >-
   not fail the scope.
 rationale: The ledger scopes reads to viewers by repository access without storing more than it needs.
 decisions:
-  - why:DEC-0037
+  - why:DEC-0069
