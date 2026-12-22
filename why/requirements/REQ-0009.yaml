@@ -17,4 +17,4 @@ description: >-
   nothing.
 rationale: Organization custom properties select repositories into policy classes in the ledger.
 decisions:
-  - why:DEC-0045
+  - why:DEC-0066
