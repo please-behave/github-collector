@@ -17,3 +17,4 @@ description: >-
 rationale: Operators can tell a quiet collector from a stuck one and join its deliveries with the ledger's logs without exposing credentials.
 decisions:
   - why:DEC-0038
+  - why:DEC-0070
