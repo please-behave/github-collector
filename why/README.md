@@ -1,6 +1,6 @@
 # Why
 
-This directory records the GitHub collector's requirements and decisions. The [shared Why](https://github.com/please-behave/why) defines the product principles and the [artifact specification](https://github.com/why-first/why/tree/main/spec).
+This directory records the GitHub collector's requirements and components. The [shared Why](https://github.com/please-behave/why) defines the product principles and holds the decisions the collector follows; see also the [artifact specification](https://github.com/why-first/why/tree/main/spec).
 
 ## Artifacts
 
@@ -46,14 +46,3 @@ which can include private repositories. The credential must have read access
 to every repository in scope, including the contents needed to read the Git
 refs and commits. GitHub only returns repositories visible to that credential.
 [GitHub repository listings](https://docs.github.com/en/rest/repos/repos)
-
-Repository access uses the collaborators listing with all affiliations. The
-collector reads all collaborators of every repository, public ones included,
-and reports whether the repository is public; internal repositories count as
-private. Each repository's next
-read is due one access interval plus a per-repository offset of up to a
-quarter of that interval after the last one, and the cycles that follow reuse
-cached pages with conditional requests. The read needs a credential with push
-access to the repositories in scope; a repository it cannot read is sent
-without access.
-[GitHub collaborators](https://docs.github.com/en/rest/collaborators/collaborators)

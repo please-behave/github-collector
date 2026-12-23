@@ -5,10 +5,13 @@ description: >-
   The collector must send one platform sync per successfully read scope
   directly to the ledger under ledger:CON-0023. A sync contains the complete
   inventory in that scope, first or changed default-branch head observations
-  and the completion time. Repository access follows REQ-0006 and owner
-  administrators follow REQ-0008 and custom properties follow REQ-0009. An empty inventory reports a completed scope with
-  no repositories. A platform read failure omits the affected scope while
-  other scopes proceed. Retrying a completed delivery reuses its original
+  and the completion time. An empty inventory reports a completed scope with
+  no repositories. A failed repository listing omits every scope of the owner,
+  and a failed head read omits each scope that contains the repository, while
+  other scopes proceed. Failed reads of repository access, owner
+  administrators, custom properties and CODEOWNERS files omit no scope;
+  REQ-0006, REQ-0008, REQ-0009 and REQ-0010 state what the sync then carries.
+  Retrying a completed delivery reuses its original
   completion and observation times.
 rationale: The ledger uses complete scopes and their heartbeats to distinguish disappeared repositories from stale reads.
 decisions:

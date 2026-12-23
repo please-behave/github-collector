@@ -5,10 +5,12 @@ description: >-
   The collector must read the collaborators of each active repository in scope
   with all affiliations, whether the repository is public, private or
   internal. It reads a
-  repository's access on first sighting and after unarchiving, and otherwise
-  at most once per GITHUB_COLLECTOR_ACCESS_INTERVAL_SECONDS, offsetting the
-  next read per repository so that repositories do not expire together. Reads
-  use conditional requests, and ETags, cached pages and the users stay in
+  repository's access on first sighting and after unarchiving. After a
+  successful read it reads again no sooner than
+  GITHUB_COLLECTOR_ACCESS_INTERVAL_SECONDS later, offset per repository by up
+  to a quarter of that interval so that repositories do not expire together.
+  A failed read is repeated in every following cycle until it succeeds. The
+  credential needs push access to the repositories in scope. Reads use conditional requests, and ETags, cached pages and the users stay in
   memory. The sync states for every repository whether it is public under
   ledger:CON-0023; internal repositories are not public. It carries access
   only for a repository read since the scope last delivered it, with the read
