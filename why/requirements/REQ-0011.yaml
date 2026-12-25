@@ -1,0 +1,11 @@
+id: REQ-0011
+name: Reach GitHub through an outbound proxy
+area: collection
+description: >-
+  The collector must send its GitHub requests through the outbound proxy that
+  the standard proxy environment variables name, honoring their exceptions,
+  and must reach the ledger directly whatever they say. GitHub requests must
+  stay encrypted up to GitHub, so that a proxy never sees a credential.
+rationale: >-
+  Restricted networks reach GitHub only through a proxy, while the ledger is
+  on the internal network.

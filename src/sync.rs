@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use reqwest::{Client, StatusCode, header::HeaderValue};
+use reqwest::{Client, ClientBuilder, StatusCode, header::HeaderValue};
 use serde::{Serialize, Serializer};
 use tracing::Instrument;
 use url::Url;
@@ -22,9 +22,15 @@ const GITHUB_API: &str = "https://api.github.com/";
 
 pub struct Collector {
     config: Config,
-    client: Client,
+    github: Client,
     api: Url,
+    ledger: Ledger,
     owners: BTreeMap<String, OwnerState>,
+}
+
+struct Ledger {
+    client: Client,
+    endpoint: Url,
 }
 
 impl Collector {
@@ -34,17 +40,15 @@ impl Collector {
 
     /// Supply a GitHub API origin for an offline test.
     pub fn with_github_url(config: Config, api: Url) -> Result<Self, reqwest::Error> {
-        let client = Client::builder()
-            .user_agent(concat!("github-collector/", env!("CARGO_PKG_VERSION")))
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
-            .timeout(Duration::from_secs(30))
-            .build()?;
+        let ledger = Ledger {
+            client: client_builder().no_proxy().build()?,
+            endpoint: config.ledger.clone(),
+        };
         Ok(Self {
             config,
-            client,
+            github: client_builder().build()?,
             api,
+            ledger,
             owners: BTreeMap::new(),
         })
     }
@@ -76,15 +80,23 @@ impl Collector {
                 .entry(owner.clone())
                 .or_default()
                 .cycle(
-                    &self.client,
+                    &self.github,
                     &self.api,
-                    &self.config.ledger,
+                    &self.ledger,
                     self.config.access_interval,
                     (owner, config),
                 )
                 .await;
         }
     }
+}
+
+fn client_builder() -> ClientBuilder {
+    Client::builder()
+        .user_agent(concat!("github-collector/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .timeout(Duration::from_secs(30))
 }
 
 #[derive(Default)]
@@ -169,7 +181,7 @@ impl OwnerState {
         &mut self,
         client: &Client,
         api: &Url,
-        ledger: &Url,
+        ledger: &Ledger,
         access_interval: Duration,
         (owner, config): (&str, &Owner),
     ) {
@@ -213,7 +225,7 @@ impl OwnerState {
             let state = self.scopes.entry(selector.clone()).or_default();
             // Retry the previous completed sync before advancing this scope's heartbeat.
             if let Some(pending) = state.pending.take()
-                && !state.deliver(client, ledger, owner, pending).await
+                && !state.deliver(ledger, owner, pending).await
             {
                 continue;
             }
@@ -289,7 +301,7 @@ impl OwnerState {
                 reported,
                 reported_access,
             };
-            state.deliver(client, ledger, owner, delivery).await;
+            state.deliver(ledger, owner, delivery).await;
         }
     }
 }
@@ -581,20 +593,15 @@ fn spread(node_id: &str, interval: Duration) -> Duration {
 }
 
 impl ScopeState {
-    async fn deliver(
-        &mut self,
-        client: &Client,
-        ledger: &Url,
-        owner: &str,
-        delivery: Delivery,
-    ) -> bool {
+    async fn deliver(&mut self, ledger: &Ledger, owner: &str, delivery: Delivery) -> bool {
         let request_id = Uuid::now_v7();
         // An error-level span stays enabled when the filter drops info, so every line of a
         // delivery keeps its request ID.
         let span = tracing::error_span!("delivery", request_id = %request_id);
         let started = Instant::now();
-        let response = client
-            .post(ledger.clone())
+        let response = ledger
+            .client
+            .post(ledger.endpoint.clone())
             .header("x-request-id", request_id.to_string())
             .json(&delivery.snapshot)
             .send()

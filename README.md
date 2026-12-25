@@ -8,7 +8,11 @@ The GitHub collector supplies repository inventory and default-branch observatio
 
 The collector runs periodic GitHub syncs and sends each completed scope to
 the ledger's internal platform-sync endpoint. See the [collector requirements](why/README.md)
-for its configuration and GitHub API behavior.
+for its configuration and GitHub API behavior. An optional variable that is
+set but empty counts as unset.
+
+GitHub requests honor `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` and pass a proxy only as
+an encrypted tunnel. The ledger is always reached directly.
 
 Collecting organization owners for an `owner/*` scope requires the organization
 permission **Members: read** for fine-grained personal access tokens and GitHub

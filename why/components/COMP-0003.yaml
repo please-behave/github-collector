@@ -7,6 +7,7 @@ scope:
   - Schedules repository access, owner administrator and organization property reads and keeps the results in memory.
   - Builds one platform sync per successfully read scope and sends it to the ledger.
   - Omits a failed scope from the cycle and retries a delivery with its original times.
+  - Reaches GitHub through the configured outbound proxy and the ledger directly.
   - Logs start, stop, failures and every delivery as structured lines and sends a request ID with each delivery.
 out_of_scope:
   - description: Validating the environment.
@@ -34,3 +35,4 @@ requirements:
   - REQ-0008
   - REQ-0009
   - REQ-0010
+  - REQ-0011

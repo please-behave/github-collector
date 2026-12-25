@@ -145,6 +145,61 @@ fn invalid_configuration_diagnostics_omit_supplied_values() {
     }
 }
 
+// @verifies REQ-0001
+#[test]
+fn empty_optional_variables_count_as_unset() {
+    for value in ["", " "] {
+        let config = Config::from_lookup(|key| match key {
+            SCOPES_VARIABLE => Ok("my-org/*".to_owned()),
+            TOKEN_VARIABLE => Ok(TOKEN.to_owned()),
+            LEDGER_VARIABLE => Ok("http://ledger".to_owned()),
+            _ => Ok(value.to_owned()),
+        });
+        assert!(config.is_ok());
+        assert_config_error(
+            collector().env(LOG_VARIABLE, value),
+            SCOPES_VARIABLE,
+            "is required",
+        );
+    }
+}
+
+// @verifies REQ-0011
+#[test]
+fn a_proxy_only_sees_a_tunnel_to_github_and_no_credential() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+
+    let proxy = TcpListener::bind("127.0.0.1:0").expect("bind proxy");
+    let mut child = collector()
+        .env(SCOPES_VARIABLE, "my-org/*")
+        .env(TOKEN_VARIABLE, TOKEN)
+        .env(LEDGER_VARIABLE, "http://127.0.0.1:1")
+        .env(
+            "HTTPS_PROXY",
+            format!("http://{}", proxy.local_addr().expect("proxy address")),
+        )
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start collector");
+    let (mut stream, _) = proxy.accept().expect("accept proxy request");
+    let request: Vec<_> = BufReader::new(&stream)
+        .lines()
+        .map(|line| line.expect("read proxy request"))
+        .take_while(|line| !line.is_empty())
+        .collect();
+    let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+    child.kill().expect("stop collector");
+    child.wait().expect("wait for collector");
+
+    assert_eq!(request[0], "CONNECT api.github.com:443 HTTP/1.1");
+    let request = request.join("\n");
+    assert!(!request.contains(TOKEN), "{request}");
+    assert!(!request.to_ascii_lowercase().contains("authorization"));
+}
+
 #[cfg(unix)]
 #[test]
 fn shutdown_child() {

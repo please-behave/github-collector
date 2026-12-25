@@ -17,6 +17,8 @@ description: >-
   GITHUB_COLLECTOR_LOG is a tracing filter directive and defaults to info; a
   value that cannot be parsed fails the start and the diagnostic names the
   variable.
+  An optional variable that is set but empty or blank counts as unset, an
+  empty required variable as missing.
   GITHUB_COLLECTOR_LEDGER_URL is an absolute HTTP or HTTPS origin on the
   internal network. The origin may end with a slash and must be free of
   embedded credentials, a path, a query and a fragment. Diagnostics identify

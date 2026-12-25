@@ -27,7 +27,7 @@ pub fn init_logging() -> Result<(), String> {
 fn filter() -> Result<EnvFilter, String> {
     let invalid = || format!("{LOG} must be a tracing filter directive such as {DEFAULT_LOG}");
     let value = match env::var(LOG) {
-        Ok(value) if !value.is_empty() => value,
+        Ok(value) if !value.trim().is_empty() => value,
         Ok(_) | Err(VarError::NotPresent) => DEFAULT_LOG.to_owned(),
         Err(VarError::NotUnicode(_)) => return Err(invalid()),
     };

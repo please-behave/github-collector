@@ -579,6 +579,16 @@ impl Run {
 }
 
 async fn run_cycles(scopes: &'static str, ledger: String, api: String, cycles: u8) -> Run {
+    run_cycles_with(scopes, ledger, api, cycles, vec![]).await
+}
+
+async fn run_cycles_with(
+    scopes: &'static str,
+    ledger: String,
+    api: String,
+    cycles: u8,
+    extra: Vec<(&'static str, String)>,
+) -> Run {
     let child = tokio::task::spawn_blocking(move || {
         support::command(std::env::current_exe().unwrap())
             .args(["--exact", "cycle_child", "--nocapture"])
@@ -588,6 +598,7 @@ async fn run_cycles(scopes: &'static str, ledger: String, api: String, cycles: u
             .env("GITHUB_COLLECTOR_SCOPES", scopes)
             .env("GITHUB_COLLECTOR_TOKEN_ACME", TOKEN)
             .env("GITHUB_COLLECTOR_TOKEN_BETA", BETA_TOKEN)
+            .envs(extra)
             .output()
             .unwrap()
     })
@@ -648,6 +659,29 @@ async fn platform_and_ledger_error_logs_omit_response_content_and_credentials() 
         "/users/beta",
         "/orgs/beta/repos",
     ]);
+}
+
+// @verifies REQ-0011
+#[tokio::test]
+async fn github_is_read_through_the_proxy_and_the_ledger_reached_directly() {
+    let mock = Mock::start().await;
+    mock.plan([
+        login("acme", "Organization"),
+        Reply::ok(json!([])),
+        Reply::status(204),
+    ]);
+    let proxy = mock.url.to_string();
+    run_cycles_with(
+        "acme/*",
+        proxy.clone(),
+        "http://github.test/".into(),
+        1,
+        vec![("HTTP_PROXY", proxy)],
+    )
+    .await;
+    let received = mock.take(&["/users/acme", "/orgs/acme/repos", LEDGER]);
+    let proxied: Vec<_> = received.iter().map(|request| request.path.host()).collect();
+    assert_eq!(proxied, [Some("github.test"), Some("github.test"), None]);
 }
 
 // @verifies REQ-0004 REQ-0007

@@ -104,6 +104,7 @@ fn positive_seconds(
 ) -> Option<u32> {
     match read(key) {
         Err(VarError::NotPresent) => Some(default),
+        Ok(value) if value.trim().is_empty() => Some(default),
         Ok(value) => value.parse::<u32>().ok().filter(|seconds| *seconds > 0),
         Err(VarError::NotUnicode(_)) => None,
     }
