@@ -1,0 +1,19 @@
+id: REQ-0012
+name: Health check command in the image
+area: operations
+description: >-
+  The collector executable must provide a command that asks the collector
+  running in the same container for its health and waits at most two seconds.
+  It must succeed only while every configured scope reached the ledger with
+  a successful delivery within the last three polling intervals plus one
+  hour. Until a scope's first delivery, the time counts from the start. The
+  command must otherwise fail and state the cause in one line. It must need
+  no port, no writable file system and no credential. If the collector cannot
+  offer the health check, it logs a warning and keeps working.
+rationale: >-
+  The collector can run without reporting anything, and a container setup
+  checks it only with a command. The hour covers GitHub's rate limit window, in
+  which a restart would only cost further requests; the intervals cover a
+  slow cycle, a retry and an update of the ledger. A credential that stays
+  wrong makes the collector unhealthy, although a restart does not repair it,
+  because its scopes go stale until an operator replaces it.

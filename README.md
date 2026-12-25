@@ -14,6 +14,18 @@ set but empty counts as unset.
 GitHub requests honor `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` and pass a proxy only as
 an encrypted tunnel. The ledger is always reached directly.
 
+`github-collector healthcheck` asks the collector in the same container
+whether it is healthy. It exits with 0 while every scope reached the ledger
+within the last three polling intervals plus one hour, by default 75 minutes,
+and otherwise with 1 and one line on standard error that says why. A start
+counts like a delivery, so a new collector is healthy at first. The hour covers
+a pause that GitHub's rate limit demands. The command needs no port, no
+writable file system and no setting other than the environment of the
+container. The image declares no `HEALTHCHECK`; the setup that runs the
+container decides whether and how often to call it, for example as
+`["CMD", "/usr/local/bin/github-collector", "healthcheck"]`. A restart does not
+repair a wrong token, so prefer an alert to an automatic restart.
+
 Collecting the collaborators of a repository requires that the account behind
 the credential has **write**, **maintain** or **admin** access to that
 repository and, for an organization's repository, is a member of the

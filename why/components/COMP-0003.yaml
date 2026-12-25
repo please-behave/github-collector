@@ -8,6 +8,7 @@ scope:
   - Builds one platform sync per successfully read scope and sends it to the ledger.
   - Omits a failed scope from the cycle and retries a delivery with its original times.
   - Reaches GitHub through the configured outbound proxy and the ledger directly.
+  - Remembers when each scope last reached the ledger and answers the health check command.
   - Logs start, stop, failures and every delivery as structured lines and sends a request ID with each delivery.
 out_of_scope:
   - description: Validating the environment.
@@ -18,6 +19,7 @@ must_not:
   - Keep platform facts across restarts.
   - Report a scope that was not read completely as completed.
 files:
+  - src/health.rs
   - src/lib.rs
   - src/logging.rs
   - src/main.rs
@@ -36,3 +38,4 @@ requirements:
   - REQ-0009
   - REQ-0010
   - REQ-0011
+  - REQ-0012

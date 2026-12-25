@@ -15,6 +15,7 @@ This directory records the GitHub collector's requirements and components. The [
 - [REQ-0009](requirements/REQ-0009.yaml) Collect organization custom properties
 - [REQ-0010](requirements/REQ-0010.yaml) Collect the CODEOWNERS file of each repository
 - [REQ-0011](requirements/REQ-0011.yaml) Reach GitHub through an outbound proxy
+- [REQ-0012](requirements/REQ-0012.yaml) Health check command in the image
 - [COMP-0001](components/COMP-0001.yaml) Environment Configuration
 - [COMP-0002](components/COMP-0002.yaml) GitHub Access
 - [COMP-0003](components/COMP-0003.yaml) Collection Lifecycle and Delivery

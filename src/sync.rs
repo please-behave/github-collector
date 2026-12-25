@@ -3,6 +3,7 @@ use std::{
     error::Error,
     hash::{DefaultHasher, Hash, Hasher},
     io,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -16,6 +17,7 @@ use uuid::Uuid;
 use crate::{
     config::{Config, Owner},
     github::{Access, AccessUser, GitHub, OwnerProperties, PropertyText, Repository},
+    health::Health,
 };
 
 const GITHUB_API: &str = "https://api.github.com/";
@@ -31,6 +33,7 @@ pub struct Collector {
 struct Ledger {
     client: Client,
     endpoint: Url,
+    health: Arc<Health>,
 }
 
 impl Collector {
@@ -43,6 +46,7 @@ impl Collector {
         let ledger = Ledger {
             client: client_builder().no_proxy().build()?,
             endpoint: config.ledger.clone(),
+            health: Arc::new(Health::new(&config, Instant::now())),
         };
         Ok(Self {
             config,
@@ -55,6 +59,9 @@ impl Collector {
 
     pub async fn run_until_shutdown(&mut self) -> io::Result<()> {
         let shutdown = shutdown_signal()?;
+        if let Err(error) = Arc::clone(&self.ledger.health).serve() {
+            tracing::warn!(%error, "health check unavailable");
+        }
         tracing::info!("github collector started");
         tokio::select! {
             biased;
@@ -621,6 +628,9 @@ impl ScopeState {
         let status = response.status();
         if status == StatusCode::NO_CONTENT {
             outcome.log_success(status);
+            ledger
+                .health
+                .record_delivery(&delivery.snapshot.scope, Instant::now());
             self.reported = delivery.reported;
             self.reported_access = delivery.reported_access;
             if let Some(report) = delivery.snapshot.owner_administrators {

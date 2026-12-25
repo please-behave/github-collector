@@ -7,6 +7,8 @@ use std::{
 use reqwest::header::HeaderValue;
 use url::Url;
 
+pub(crate) const SCOPES: &str = "GITHUB_COLLECTOR_SCOPES";
+
 pub struct Config {
     pub(crate) owners: BTreeMap<String, Owner>,
     pub(crate) ledger: Url,
@@ -25,7 +27,6 @@ impl Config {
     }
 
     pub fn from_lookup(read: impl Fn(&str) -> Result<String, VarError>) -> Result<Self, String> {
-        const SCOPES: &str = "GITHUB_COLLECTOR_SCOPES";
         const LEDGER: &str = "GITHUB_COLLECTOR_LEDGER_URL";
         const INTERVAL: &str = "GITHUB_COLLECTOR_INTERVAL_SECONDS";
         const ACCESS_INTERVAL: &str = "GITHUB_COLLECTOR_ACCESS_INTERVAL_SECONDS";

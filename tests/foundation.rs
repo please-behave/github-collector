@@ -200,6 +200,55 @@ fn a_proxy_only_sees_a_tunnel_to_github_and_no_credential() {
     assert!(!request.to_ascii_lowercase().contains("authorization"));
 }
 
+// @verifies REQ-0012
+#[test]
+fn the_health_check_command_asks_the_running_collector() {
+    use std::{
+        net::TcpListener,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let healthcheck = |scopes: &str| {
+        collector()
+            .arg("healthcheck")
+            .env(SCOPES_VARIABLE, scopes)
+            .output()
+            .expect("run health check")
+    };
+    let scopes = format!("my-org/health-{}", std::process::id());
+    let absent = healthcheck(&scopes);
+    assert_eq!(absent.status.code(), Some(1));
+    let cause = String::from_utf8(absent.stderr).expect("UTF-8 cause");
+    assert_eq!(cause.lines().count(), 1, "{cause}");
+    assert!(cause.contains("does not answer"), "{cause}");
+
+    // Keeps the first GitHub request pending, so that the collector stays offline.
+    let proxy = TcpListener::bind("127.0.0.1:0").expect("bind proxy");
+    let mut child = collector()
+        .env(SCOPES_VARIABLE, &scopes)
+        .env(TOKEN_VARIABLE, TOKEN)
+        .env(LEDGER_VARIABLE, "http://127.0.0.1:1")
+        .env(
+            "HTTPS_PROXY",
+            format!("http://{}", proxy.local_addr().expect("proxy address")),
+        )
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start collector");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut fresh = healthcheck(&scopes);
+    while !fresh.status.success() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+        fresh = healthcheck(&scopes);
+    }
+    child.kill().expect("stop collector");
+    child.wait().expect("wait for collector");
+    assert_eq!(fresh.status.code(), Some(0));
+    assert_eq!(fresh.stderr, b"");
+    assert_eq!(healthcheck(&scopes).status.code(), Some(1));
+}
+
 #[cfg(unix)]
 #[test]
 fn shutdown_child() {

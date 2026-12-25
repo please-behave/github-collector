@@ -1,9 +1,27 @@
 use std::process::ExitCode;
 
-use github_collector::{Collector, Config, init_logging};
+use github_collector::{Collector, Config, healthcheck, init_logging};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [] => run().await,
+        [command] if command == "healthcheck" => match healthcheck() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(cause) => {
+                eprintln!("{cause}");
+                ExitCode::FAILURE
+            }
+        },
+        _ => {
+            eprintln!("usage: github-collector [healthcheck]");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> ExitCode {
     if let Err(message) = init_logging() {
         tracing::error!("{message}");
         return ExitCode::FAILURE;
