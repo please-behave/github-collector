@@ -14,6 +14,23 @@ set but empty counts as unset.
 GitHub requests honor `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` and pass a proxy only as
 an encrypted tunnel. The ledger is always reached directly.
 
+Collecting the collaborators of a repository requires that the account behind
+the credential has **write**, **maintain** or **admin** access to that
+repository and, for an organization's repository, is a member of the
+organization. Without it the collector logs a warning and reports no access for
+the repository, so the ledger grants nobody access through it. If this affects
+all repositories, nobody can sign in to the cockpit. The credential itself
+needs, for every repository in scope:
+
+- Fine-grained personal access token: the repository permissions
+  **Metadata: read** and **Contents: read**. The token stays read-only; only
+  its account needs write access.
+- Classic personal access token: the scopes `repo` and `read:org`. `repo`
+  includes write access, because GitHub offers no narrower scope for this.
+
+[GitHub repository collaborators](https://docs.github.com/en/rest/collaborators/collaborators#list-repository-collaborators),
+[GitHub fine-grained token permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens#repository-permissions-for-metadata)
+
 Collecting organization owners for an `owner/*` scope requires the organization
 permission **Members: read** for fine-grained personal access tokens and GitHub
 Apps, or the `read:org` scope for classic personal access tokens. Use a
