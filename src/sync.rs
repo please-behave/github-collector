@@ -720,6 +720,7 @@ enum OwnerAdministratorCoverage {
 #[derive(Serialize)]
 struct InventoryEntry {
     name: String,
+    platform_id: u64,
     default_branch: String,
     archived: bool,
     fork: bool,
@@ -760,6 +761,7 @@ impl From<&Repository> for InventoryEntry {
     fn from(repo: &Repository) -> Self {
         Self {
             name: repo.name.clone(),
+            platform_id: repo.id,
             default_branch: repo.default_branch.clone(),
             archived: repo.archived,
             fork: repo.fork,

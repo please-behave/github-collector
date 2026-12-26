@@ -225,9 +225,15 @@ fn login(owner: &str, kind: &str) -> Reply {
     Reply::ok(json!({"login": owner, "type": kind, "id": 42}))
 }
 
+/// The number GitHub keeps for the repository of a fixture name.
+fn number(name: &str) -> u64 {
+    name.bytes()
+        .fold(1, |number, byte| number * 31 % 1_000_003 + u64::from(byte))
+}
+
 fn repo(owner: &str, name: &str, pushed: Option<&str>, archived: bool) -> Value {
     json!({
-        "node_id": format!("id-{name}"), "name": name, "owner": {"login": owner},
+        "id": number(name), "node_id": format!("id-{name}"), "name": name, "owner": {"login": owner},
         "default_branch": "main", "fork": name == "fork", "archived": archived, "pushed_at": pushed,
     })
 }
@@ -308,7 +314,7 @@ async fn cycles_cache_pages_and_publish_inventory_and_changed_heads() {
     assert_eq!(
         payload["inventory"][1],
         json!({
-            "name": "fork", "default_branch": "main", "archived": true, "fork": true, "public": true, "last_activity_at": null
+            "name": "fork", "platform_id": number("fork"), "default_branch": "main", "archived": true, "fork": true, "public": true, "last_activity_at": null
         })
     );
     assert_heads(payload, &[("active", SHA1), ("gone", SHA1)]);
@@ -953,6 +959,35 @@ async fn denied_organization_administrator_reads_keep_inventory_and_repository_a
         );
         assert_heads(payload, &[("repo", SHA1)]);
     }
+}
+
+// @verifies REQ-0004
+#[tokio::test]
+async fn a_renamed_repository_keeps_its_platform_id() {
+    let mock = Mock::start().await;
+    let mut collector = mock.collector("acme/*");
+    let mut renamed = repo("acme", "before", Some(PUSH1), false);
+    let before = renamed.clone();
+    renamed["name"] = json!("after");
+    mock.plan([
+        login("acme", "Organization"),
+        Reply::ok(json!([before])),
+        graph(&json!([node(SHA1)])),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let first = mock.take(&["/users/acme", "/orgs/acme/repos", "/graphql", LEDGER]);
+    mock.plan([
+        Reply::ok(json!([renamed])),
+        graph(&json!([node(SHA1)])),
+        Reply::status(204),
+    ]);
+    collector.cycle().await;
+    let second = mock.take(&["/orgs/acme/repos", "/graphql", LEDGER]);
+
+    let id = number("before");
+    assert_eq!(access_entry(&first[3].body, "before")["platform_id"], id);
+    assert_eq!(access_entry(&second[2].body, "after")["platform_id"], id);
 }
 
 // @verifies REQ-0006 REQ-0004

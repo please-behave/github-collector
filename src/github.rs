@@ -50,6 +50,7 @@ const OWNERSHIP_QUERY: &str = r#"
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct Repository {
+    pub id: u64,
     pub node_id: String,
     pub name: String,
     pub default_branch: String,
@@ -248,6 +249,7 @@ impl GitHub {
                 || !valid_name(&repository.name)
                 || !valid_branch(&repository.default_branch)
                 || repository.node_id.is_empty()
+                || !valid_id(repository.id)
             {
                 return Err("GitHub returned invalid repository metadata");
             }
@@ -300,7 +302,7 @@ impl GitHub {
             let permission = collaborator
                 .permissions
                 .highest()
-                .filter(|_| valid_user_id(collaborator.id))
+                .filter(|_| valid_id(collaborator.id))
                 .ok_or("GitHub returned invalid collaborator metadata")?;
             let administrator = permission == "admin";
             if !ids.insert(collaborator.id) {
@@ -333,7 +335,7 @@ impl GitHub {
         if account.kind == "User" {
             let id = account
                 .id
-                .filter(|id| valid_user_id(*id))
+                .filter(|id| valid_id(*id))
                 .ok_or("GitHub returned an invalid personal owner ID")?;
             return Ok(vec![id]);
         }
@@ -356,7 +358,7 @@ impl GitHub {
         let mut ids = HashSet::new();
         let mut users = Vec::new();
         for member in fetched.iter().flat_map(|(_, page)| &page.items) {
-            if !valid_user_id(member.id) || !ids.insert(member.id) {
+            if !valid_id(member.id) || !ids.insert(member.id) {
                 return Err("GitHub returned invalid organization owner IDs");
             }
             if users.len() == MAX_OWNER_ADMINISTRATORS {
@@ -722,7 +724,7 @@ fn valid_property_text(text: &str) -> bool {
     (1..=MAX_PROPERTY_TEXT_LENGTH).contains(&text.chars().count())
 }
 
-fn valid_user_id(id: u64) -> bool {
+fn valid_id(id: u64) -> bool {
     (1..=i64::MAX.cast_unsigned()).contains(&id)
 }
 
