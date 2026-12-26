@@ -7,7 +7,9 @@ use std::{
 use reqwest::header::HeaderValue;
 use url::Url;
 
-pub(crate) const SCOPES: &str = "GITHUB_COLLECTOR_SCOPES";
+use crate::settings::{
+    ACCESS_INTERVAL_SECONDS, INTERVAL_SECONDS, LEDGER_URL, SCOPES, Setting, TOKEN,
+};
 
 pub struct Config {
     pub(crate) owners: BTreeMap<String, Owner>,
@@ -27,13 +29,12 @@ impl Config {
     }
 
     pub fn from_lookup(read: impl Fn(&str) -> Result<String, VarError>) -> Result<Self, String> {
-        const LEDGER: &str = "GITHUB_COLLECTOR_LEDGER_URL";
-        const INTERVAL: &str = "GITHUB_COLLECTOR_INTERVAL_SECONDS";
-        const ACCESS_INTERVAL: &str = "GITHUB_COLLECTOR_ACCESS_INTERVAL_SECONDS";
-        let scopes = required(&read, SCOPES)?;
+        let scopes = required(&read, SCOPES.name)?;
         let mut by_owner = BTreeMap::<_, BTreeSet<_>>::new();
-        let invalid_scope =
-            format!("{SCOPES} must be a comma-separated list of owner/* or owner/name entries");
+        let invalid_scope = format!(
+            "{} must be a comma-separated list of owner/* or owner/name entries",
+            SCOPES.name
+        );
         for scope in scopes.split(',').map(str::trim) {
             let (owner, repo) = scope.split_once('/').ok_or_else(|| invalid_scope.clone())?;
             if !valid_owner(owner) || (repo != "*" && !valid_name(repo)) {
@@ -47,10 +48,7 @@ impl Config {
 
         let mut owners = BTreeMap::new();
         for (owner, scopes) in by_owner {
-            let key = format!(
-                "GITHUB_COLLECTOR_TOKEN_{}",
-                owner.to_ascii_uppercase().replace('-', "_")
-            );
+            let key = TOKEN.name_for(&owner);
             let value =
                 required(&read, &key).map_err(|error| format!("{error} for owner {owner}"))?;
             let mut token = HeaderValue::from_str(&format!("Bearer {value}"))
@@ -63,21 +61,26 @@ impl Config {
             owners.insert(owner, Owner { token, scopes });
         }
 
-        let address = required(&read, LEDGER)?;
+        let address = required(&read, LEDGER_URL.name)?;
         let mut ledger = Url::parse(&address)
             .ok()
             .filter(|_| is_http_origin(&address))
             .ok_or_else(|| {
-                format!("{LEDGER} must be an absolute HTTP or HTTPS origin without credentials")
+                format!(
+                    "{} must be an absolute HTTP or HTTPS origin without credentials",
+                    LEDGER_URL.name
+                )
             })?;
         ledger.set_path("/v1/facts/platform-syncs");
-        let seconds = positive_seconds(&read, INTERVAL, 300)
-            .ok_or_else(|| format!("{INTERVAL} must be a positive whole number of seconds"))?;
-        let access_seconds = positive_seconds(&read, ACCESS_INTERVAL, 21600)
+        let interval = INTERVAL_SECONDS.name;
+        let seconds = positive_seconds(&read, &INTERVAL_SECONDS)
+            .ok_or_else(|| format!("{interval} must be a positive whole number of seconds"))?;
+        let access_seconds = positive_seconds(&read, &ACCESS_INTERVAL_SECONDS)
             .filter(|access| *access >= seconds)
             .ok_or_else(|| {
                 format!(
-                    "{ACCESS_INTERVAL} must be a positive whole number of seconds not smaller than {INTERVAL}"
+                    "{} must be a positive whole number of seconds not smaller than {interval}",
+                    ACCESS_INTERVAL_SECONDS.name
                 )
             })?;
 
@@ -100,12 +103,11 @@ fn required(read: &impl Fn(&str) -> Result<String, VarError>, key: &str) -> Resu
 
 fn positive_seconds(
     read: &impl Fn(&str) -> Result<String, VarError>,
-    key: &str,
-    default: u32,
+    setting: &Setting<u32>,
 ) -> Option<u32> {
-    match read(key) {
-        Err(VarError::NotPresent) => Some(default),
-        Ok(value) if value.trim().is_empty() => Some(default),
+    match read(setting.name) {
+        Err(VarError::NotPresent) => Some(setting.default),
+        Ok(value) if value.trim().is_empty() => Some(setting.default),
         Ok(value) => value.parse::<u32>().ok().filter(|seconds| *seconds > 0),
         Err(VarError::NotUnicode(_)) => None,
     }

@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::config::{Config, SCOPES};
+use crate::{config::Config, settings::SCOPES};
 
 const HEALTHY: &str = "healthy";
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
@@ -121,7 +121,7 @@ fn address() -> io::Result<SocketAddr> {
 
 fn scopes_hash() -> u64 {
     let mut hasher = DefaultHasher::new();
-    env::var_os(SCOPES).hash(&mut hasher);
+    env::var_os(SCOPES.name).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -130,14 +130,17 @@ mod tests {
     //! @verifies REQ-0012
 
     use super::*;
+    use crate::settings::{INTERVAL_SECONDS, LEDGER_URL, TOKEN};
 
     #[test]
     fn every_scope_must_reach_the_ledger_within_three_intervals_and_an_hour() {
         let config = Config::from_lookup(|key| match key {
-            SCOPES => Ok("acme/*,beta/tool".to_owned()),
-            "GITHUB_COLLECTOR_LEDGER_URL" => Ok("http://ledger".to_owned()),
-            "GITHUB_COLLECTOR_INTERVAL_SECONDS" => Ok("100".to_owned()),
-            key if key.starts_with("GITHUB_COLLECTOR_TOKEN_") => Ok("synthetic".to_owned()),
+            key if key == SCOPES.name => Ok("acme/*,beta/tool".to_owned()),
+            key if key == LEDGER_URL.name => Ok("http://ledger".to_owned()),
+            key if key == INTERVAL_SECONDS.name => Ok("100".to_owned()),
+            key if key == TOKEN.name_for("acme") || key == TOKEN.name_for("beta") => {
+                Ok("synthetic".to_owned())
+            }
             _ => Err(env::VarError::NotPresent),
         })
         .unwrap_or_else(|error| unreachable!("{error}"));

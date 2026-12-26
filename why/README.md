@@ -16,6 +16,7 @@ This directory records the GitHub collector's requirements and components. The [
 - [REQ-0010](requirements/REQ-0010.yaml) Collect the CODEOWNERS file of each repository
 - [REQ-0011](requirements/REQ-0011.yaml) Reach GitHub through an outbound proxy
 - [REQ-0012](requirements/REQ-0012.yaml) Health check command in the image
+- [REQ-0013](requirements/REQ-0013.yaml) Publish the list of settings
 - [COMP-0001](components/COMP-0001.yaml) Environment Configuration
 - [COMP-0002](components/COMP-0002.yaml) GitHub Access
 - [COMP-0003](components/COMP-0003.yaml) Collection Lifecycle and Delivery
@@ -23,6 +24,10 @@ This directory records the GitHub collector's requirements and components. The [
 Components partition the compiled code below `src`. Requirements carry one `area`: `operations` for startup and shutdown, `collection` for reading GitHub and delivering syncs.
 
 The collector follows the shared [Repository Inventory and Status decision](https://github.com/please-behave/why/blob/main/why/decisions/DEC-0024.yaml). The [ledger](https://github.com/please-behave/ledger) owns the reporting contract and stores the collected facts. [Repository aliases](repository.yaml) identify the sources of cross-repository references.
+
+## Settings
+
+[`contracts/settings.json`](contracts/settings.json) lists every environment variable of the collector for the operation guide of the platform repository ([REQ-0013](requirements/REQ-0013.yaml)). `format` is the version of its structure. Each setting has a `name`, `required`, `default` (null without one) and `secret`, which marks a value that belongs in a secret store. `<OWNER>` in a name stands for an owner in the scopes, written as [REQ-0001](requirements/REQ-0001.yaml) describes.
 
 ## GitHub API behavior
 

@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "settings": [
+    {
+      "name": "GITHUB_COLLECTOR_ACCESS_INTERVAL_SECONDS",
+      "required": false,
+      "default": "21600",
+      "secret": false
+    },
+    {
+      "name": "GITHUB_COLLECTOR_INTERVAL_SECONDS",
+      "required": false,
+      "default": "300",
+      "secret": false
+    },
+    {
+      "name": "GITHUB_COLLECTOR_LEDGER_URL",
+      "required": true,
+      "default": null,
+      "secret": false
+    },
+    {
+      "name": "GITHUB_COLLECTOR_LOG",
+      "required": false,
+      "default": "info",
+      "secret": false
+    },
+    {
+      "name": "GITHUB_COLLECTOR_SCOPES",
+      "required": true,
+      "default": null,
+      "secret": false
+    },
+    {
+      "name": "GITHUB_COLLECTOR_TOKEN_<OWNER>",
+      "required": true,
+      "default": null,
+      "secret": true
+    }
+  ]
+}

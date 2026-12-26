@@ -2,8 +2,7 @@ use std::env::{self, VarError};
 
 use tracing_subscriber::EnvFilter;
 
-const LOG: &str = "GITHUB_COLLECTOR_LOG";
-const DEFAULT_LOG: &str = "info";
+use crate::settings::{LOG, Setting};
 
 /// Write JSON log lines to standard error, filtered by `GITHUB_COLLECTOR_LOG`.
 ///
@@ -11,7 +10,7 @@ const DEFAULT_LOG: &str = "info";
 pub fn init_logging() -> Result<(), String> {
     let (filter, result) = match filter() {
         Ok(filter) => (filter, Ok(())),
-        Err(message) => (EnvFilter::new(DEFAULT_LOG), Err(message)),
+        Err(message) => (EnvFilter::new(LOG.default), Err(message)),
     };
     tracing_subscriber::fmt()
         .json()
@@ -25,10 +24,11 @@ pub fn init_logging() -> Result<(), String> {
 }
 
 fn filter() -> Result<EnvFilter, String> {
-    let invalid = || format!("{LOG} must be a tracing filter directive such as {DEFAULT_LOG}");
-    let value = match env::var(LOG) {
+    let Setting { name, default } = LOG;
+    let invalid = || format!("{name} must be a tracing filter directive such as {default}");
+    let value = match env::var(name) {
         Ok(value) if !value.trim().is_empty() => value,
-        Ok(_) | Err(VarError::NotPresent) => DEFAULT_LOG.to_owned(),
+        Ok(_) | Err(VarError::NotPresent) => default.to_owned(),
         Err(VarError::NotUnicode(_)) => return Err(invalid()),
     };
     EnvFilter::builder().parse(value).map_err(|_| invalid())
